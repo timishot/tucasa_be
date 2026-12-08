@@ -379,6 +379,10 @@ export class PaystackService {
       }
       cursor = json.meta?.next ?? null;
     } while (cursor);
+    // Test keys get Paystack's test bank, which has no daily limit on account checks.
+    if (this.config.get<string>('PAYSTACK_SECRET_KEY')?.startsWith('sk_test_')) {
+      banks.push({ name: 'Paystack Test Bank (test mode only)', code: '001' });
+    }
     const unique = [...new Map(banks.map((b) => [b.code, b])).values()].sort((a, b) => a.name.localeCompare(b.name));
     this.bankCache = { at: Date.now(), banks: unique };
     return unique;

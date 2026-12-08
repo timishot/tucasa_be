@@ -123,8 +123,8 @@ export class PayoutsService {
       for (const a of await this.readyShares()) {
         const latest = await this.latestPayout(a.id);
         if (latest && LIVE_PAYOUT.includes(latest.status)) continue;
-        // A share that failed waits for an admin to fix the account and retry.
-        if (latest?.status === PayoutStatus.FAILED) {
+        // A share that failed or bounced waits for an admin to fix the account and retry.
+        if (latest && [PayoutStatus.FAILED, PayoutStatus.REVERSED].includes(latest.status)) {
           result.skipped++;
           continue;
         }

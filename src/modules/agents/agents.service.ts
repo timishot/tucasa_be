@@ -1198,7 +1198,7 @@ export class AgentsService {
           .verifyBankAccount(dto.accountNumber, dto.bankCode)
           .catch((err) => {
             throw new BadRequestException(
-              `We couldn't check that account with the bank: ${err.message}. Check the number and bank.`,
+              `We couldn't check that account with the bank: ${String(err.message).replace(/\.+$/, '')}. Check the number and bank.`,
             );
           })
       : { bankName: dto.bankName!.trim(), bankCode: null, accountNumber: dto.accountNumber, accountName: dto.accountName!.trim() };
