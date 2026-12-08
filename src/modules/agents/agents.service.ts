@@ -307,6 +307,7 @@ export class AgentsService {
         createdById: adminId,
       }),
     );
+    void this.notifyAssigned(saved.id);
     return this.getAssignment(saved.id);
   }
 
@@ -331,9 +332,11 @@ export class AgentsService {
       throw new ForbiddenException('You cannot change this assignment');
     }
     if (a.status === AssignmentStatus.ENDED) return this.getAssignment(id);
+    const wasActive = a.status === AssignmentStatus.ACTIVE;
     a.status = AssignmentStatus.ENDED;
     a.endedAt = new Date();
     await this.assignmentRepo.save(a);
+    if (wasActive) void this.notifyEnded(id);
     return this.getAssignment(id);
   }
 
@@ -415,7 +418,9 @@ export class AgentsService {
     request.status = AgentRequestStatus.DECLINED;
     request.declineReason = reason ?? null;
     request.handledById = adminId;
-    return this.requestView(await this.requestRepo.save(request));
+    const saved = await this.requestRepo.save(request);
+    void this.notifyRequestDeclined(saved);
+    return this.requestView(saved);
   }
 
   async cancelMyRequest(id: string, userId: string) {
@@ -693,6 +698,7 @@ export class AgentsService {
         { status: AssignmentStatus.ACTIVE, agentId: agent.id },
       );
     });
+    void this.notifyInviteAnswered(id, user, true);
     return this.getAssignment(id);
   }
 
@@ -701,6 +707,7 @@ export class AgentsService {
     a.status = AssignmentStatus.ENDED;
     a.endedAt = new Date();
     await this.assignmentRepo.save(a);
+    void this.notifyInviteAnswered(id, user, false);
     return this.getAssignment(id);
   }
 
@@ -1263,5 +1270,231 @@ export class AgentsService {
       totals.set(r.agentAssignmentId!, (totals.get(r.agentAssignmentId!) ?? 0) + Number(r.amountKobo)),
     );
     return totals;
+  }
+
+  // ─── Notifications (best-effort emails) ────────────────────
+
+  private nameOf(user?: Pick<Users, 'firstName' | 'lastName' | 'name' | 'email'> | null) {
+    return (
+      [user?.firstName, user?.lastName].filter(Boolean).join(' ') ||
+      user?.name ||
+      user?.email ||
+      'Someone'
+    );
+  }
+
+  /** Never throws: a failed email must not fail the action that caused it. */
+  private notify(
+    to: string | null | undefined,
+    subject: string,
+    paragraphs: string[],
+    link?: { url: string; label: string },
+  ) {
+    if (!to) return;
+    this.mail
+      .sendAgentNotice(to, subject, paragraphs, link)
+      .catch((err) => this.logger.warn(`Notice "${subject}" to ${to} failed: ${err?.message ?? err}`));
+  }
+
+  private async loadAssignment(id: string) {
+    return this.assignmentRepo.findOne({
+      where: { id },
+      relations: ['agent', 'agent.user', 'landlord', 'landlord.user'],
+    });
+  }
+
+  private landlordAgentsLink() {
+    return { url: `${this.siteUrl()}/landlord/agents`, label: 'See your agents' };
+  }
+
+  private portalLink(label = 'Open the agent portal') {
+    return { url: this.agentPortalUrl(), label };
+  }
+
+  private async notifyAssigned(assignmentId: string) {
+    try {
+      const a = await this.loadAssignment(assignmentId);
+      if (!a?.agent) return;
+      const landlord = this.landlordName(a.landlord);
+      const agent = this.nameOf(a.agent.user);
+      this.notify(
+        a.agent.user?.email,
+        `You now look after ${landlord}'s properties`,
+        [
+          `TuCasa has assigned you to ${landlord}. You earn ${a.commissionPct}% of the rent on bookings you accept for them.`,
+        ],
+        this.portalLink(),
+      );
+      this.notify(
+        a.landlord?.user?.email,
+        `${agent} is your TuCasa caretaker`,
+        [
+          `TuCasa has assigned ${agent} to look after your properties. They earn ${a.commissionPct}% of the rent on bookings they accept, paid out of that rent.`,
+          'You can change what they can do, or remove them, from your Agents page.',
+        ],
+        this.landlordAgentsLink(),
+      );
+    } catch (err) {
+      this.logger.warn(`notifyAssigned failed: ${(err as Error).message}`);
+    }
+  }
+
+  private async notifyEnded(assignmentId: string) {
+    try {
+      const a = await this.loadAssignment(assignmentId);
+      if (!a?.agent) return;
+      const landlord = this.landlordName(a.landlord);
+      this.notify(a.agent.user?.email, `You no longer look after ${landlord}'s properties`, [
+        `Your work for ${landlord} has ended. Commission you already earned is still paid to you.`,
+      ]);
+    } catch (err) {
+      this.logger.warn(`notifyEnded failed: ${(err as Error).message}`);
+    }
+  }
+
+  private async notifyRequestDeclined(request: AgentRequest) {
+    try {
+      const landlord = await this.landlordRepo.findOne({
+        where: { id: request.landlordId },
+        relations: ['user'],
+      });
+      this.notify(
+        landlord?.user?.email,
+        'About your caretaker request',
+        [
+          "We can't assign a TuCasa caretaker to you right now.",
+          ...(request.declineReason ? [request.declineReason] : []),
+          'You can ask again later, or add an agent you know from your Agents page.',
+        ],
+        this.landlordAgentsLink(),
+      );
+    } catch (err) {
+      this.logger.warn(`notifyRequestDeclined failed: ${(err as Error).message}`);
+    }
+  }
+
+  private async notifyInviteAnswered(assignmentId: string, invitee: Users, accepted: boolean) {
+    try {
+      const a = await this.loadAssignment(assignmentId);
+      const name = this.nameOf(invitee);
+      this.notify(
+        a?.landlord?.user?.email,
+        accepted ? `${name} is now your agent` : `${name} declined to be your agent`,
+        [
+          accepted
+            ? `${name} accepted your invitation. They earn ${a?.commissionPct}% of the rent on bookings they accept.`
+            : `${name} declined your invitation to be your agent.`,
+        ],
+        this.landlordAgentsLink(),
+      );
+    } catch (err) {
+      this.logger.warn(`notifyInviteAnswered failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** Live assignments that let agents handle bookings for this property. */
+  private async bookingAgentsFor(propertyId: string) {
+    const property = await this.propertyRepo.findOne({
+      where: { id: propertyId },
+      select: { id: true, landlordId: true },
+    });
+    if (!property) return [];
+    const assignments = await this.assignmentRepo.find({
+      where: {
+        landlordId: property.landlordId,
+        status: AssignmentStatus.ACTIVE,
+        agent: { status: AgentStatus.ACTIVE },
+      },
+      relations: ['agent', 'agent.user'],
+      order: { createdAt: 'ASC' },
+    });
+    return assignments.filter(
+      (a) =>
+        a.permissions?.bookings &&
+        (!a.propertyIds?.length || a.propertyIds.includes(propertyId)),
+    );
+  }
+
+  /** A tenant asked to book: tell the agents who can answer it. */
+  async notifyNewBooking(bookingId: string) {
+    try {
+      const booking = await this.bookingRepo.findOne({
+        where: { id: bookingId },
+        relations: ['user', 'property'],
+      });
+      if (!booking) return;
+      const tenant = this.nameOf(booking.user);
+      const place = this.propertyCard(booking.property);
+      const where = [place.street || place.address, place.lga].filter(Boolean).join(', ');
+      for (const a of await this.bookingAgentsFor(booking.propertyId)) {
+        this.notify(
+          a.agent?.user?.email,
+          `New booking request from ${tenant}`,
+          [
+            `${tenant} wants to rent ${where || 'a property you look after'}, moving in ${new Date(booking.moveInDate).toDateString()}.`,
+            `Accept it to earn your ${a.commissionPct}% share once they pay.`,
+          ],
+          { url: `${this.agentPortalUrl()}/bookings`, label: 'Answer the request' },
+        );
+      }
+    } catch (err) {
+      this.logger.warn(`notifyNewBooking failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** An agent accepted or declined a booking: tell the landlord. */
+  async notifyAgentAnswered(bookingId: string, agentUser: Users, status: BookingStatus) {
+    if (status !== BookingStatus.CONFIRMED && status !== BookingStatus.REJECTED) return;
+    try {
+      const booking = await this.bookingRepo.findOne({
+        where: { id: bookingId },
+        relations: ['user', 'property', 'property.landlord', 'property.landlord.user'],
+      });
+      if (!booking) return;
+      const agent = this.nameOf(agentUser);
+      const tenant = this.nameOf(booking.user);
+      const accepted = status === BookingStatus.CONFIRMED;
+      this.notify(
+        booking.property?.landlord?.user?.email,
+        `${agent} ${accepted ? 'accepted' : 'declined'} ${tenant}'s booking`,
+        [
+          accepted
+            ? `${agent} accepted ${tenant}'s booking (${booking.bookingReference}). ${tenant} has 2 days to pay. ${agent}'s share comes out of the rent once they do.`
+            : `${agent} declined ${tenant}'s booking (${booking.bookingReference}).`,
+        ],
+        { url: `${this.siteUrl()}/landlord/bookings`, label: 'See your bookings' },
+      );
+    } catch (err) {
+      this.logger.warn(`notifyAgentAnswered failed: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Who the tenant deals with for a booking: the agent who accepted it, or
+   * else the agent looking after the property's bookings. Contact details
+   * only once the booking is accepted.
+   */
+  async contactForBooking(booking: Pick<Booking, 'confirmedBy' | 'propertyId' | 'status'>) {
+    let agent: AgentProfile | null = null;
+    if (booking.confirmedBy) {
+      agent = await this.agentRepo.findOne({
+        where: { userId: booking.confirmedBy },
+        relations: ['user'],
+      });
+    }
+    if (!agent) {
+      const [first] = await this.bookingAgentsFor(booking.propertyId);
+      agent = first?.agent ?? null;
+    }
+    if (!agent?.user) return null;
+    const accepted =
+      booking.status === BookingStatus.CONFIRMED || booking.status === BookingStatus.COMPLETED;
+    return {
+      name: this.nameOf(agent.user),
+      kind: agent.kind,
+      image: agent.user.image ?? null,
+      email: accepted ? agent.user.email : null,
+      phoneNumber: accepted ? (agent.phoneNumber ?? agent.user.phoneNumber ?? null) : null,
+    };
   }
 }

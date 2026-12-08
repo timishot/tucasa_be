@@ -434,6 +434,16 @@ export class UserBriefDto {
 }
 
 export class BookingResponseDto {
+  /** Tenant views: the agent handling this booking, if any. */
+  @ApiPropertyOptional()
+  agent?: {
+    name: string;
+    kind: string;
+    image: string | null;
+    email: string | null;
+    phoneNumber: string | null;
+  } | null;
+
   @ApiProperty() id: string;
   @ApiProperty() bookingReference: string;
   @ApiProperty() userId: string;

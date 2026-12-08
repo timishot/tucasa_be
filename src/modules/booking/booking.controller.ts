@@ -450,7 +450,17 @@ export class BookingsController {
     @CurrentUser() user: Users,
   ): Promise<BookingResponseDto> {
     const booking = await this.bookingsService.create(user.id, dto);
+    void this.agentsService.notifyNewBooking(booking.id);
     return this.mapToResponseDto(booking);
+  }
+
+  /** The tenant sees which agent handles their booking. */
+  private async withAgent(booking: any, user: Users): Promise<BookingResponseDto> {
+    const dto = this.mapToResponseDto(booking);
+    if (booking.userId === user.id) {
+      dto.agent = await this.agentsService.contactForBooking(booking);
+    }
+    return dto;
   }
 
   @Get()
@@ -530,7 +540,7 @@ export class BookingsController {
 
     return {
       ...result,
-      data: result.data.map((booking) => this.mapToResponseDto(booking)),
+      data: await Promise.all(result.data.map((booking) => this.withAgent(booking, user))),
     };
   }
 
@@ -591,7 +601,7 @@ export class BookingsController {
   ): Promise<BookingResponseDto> {
     const booking = await this.bookingsService.findById(id);
     await this.assertCanViewBooking(booking, user);
-    return this.mapToResponseDto(booking);
+    return this.withAgent(booking, user);
   }
 
   @Get('reference/:reference')
@@ -609,7 +619,7 @@ export class BookingsController {
   ): Promise<BookingResponseDto> {
     const booking = await this.bookingsService.findByReference(reference);
     await this.assertCanViewBooking(booking, user);
-    return this.mapToResponseDto(booking);
+    return this.withAgent(booking, user);
   }
 
   /**
@@ -705,6 +715,9 @@ export class BookingsController {
       dto,
       user.id,
     );
+    if (user.role === Role.AGENT) {
+      void this.agentsService.notifyAgentAnswered(id, user, dto.status);
+    }
     return this.mapToResponseDto(updatedBooking);
   }
 

@@ -126,6 +126,26 @@ export class MailService {
     });
   }
 
+  /**
+   * Short notice about agent work (bookings, assignments, invites): a few
+   * plain paragraphs and one link. Text is escaped here.
+   */
+  async sendAgentNotice(
+    to: string,
+    subject: string,
+    paragraphs: string[],
+    link?: { url: string; label: string },
+  ): Promise<void> {
+    const from = this.configService.get<string>('mail.from', 'noreply@tucasa.me');
+    const html = `
+      <h4>Hello,</h4>
+      ${paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('\n')}
+      ${link ? `<p><a href="${link.url}">${escapeHtml(link.label)}</a></p>` : ''}
+      <p>Best regards,<br>Tu Casa</p>
+    `;
+    await this.sendWithRetry({ to, from, subject, html });
+  }
+
   async sendPasswordResetEmail(
     to: string,
     resetUrl: string,
