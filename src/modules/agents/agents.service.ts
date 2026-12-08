@@ -1121,6 +1121,9 @@ export class AgentsService {
       status: a.status,
       releasedAt: a.releasedAt,
       releaseReference: a.releaseReference,
+      refundedAt: a.refundedAt,
+      /** Refunded after TuCasa had already paid the agent: to win back. */
+      toRecover: !!a.refundedAt && !!a.releasedAt,
       paidByTenantAt: a.payment?.paidAt ?? null,
       currency: a.payment?.currency ?? 'NGN',
       agentAssignmentId: a.agentAssignmentId,
@@ -1140,9 +1143,12 @@ export class AgentsService {
   private paidCommissions() {
     return this.allocationRepo
       .createQueryBuilder('a')
-      .innerJoinAndSelect('a.payment', 'payment', 'payment.status = :paid', {
-        paid: PaymentStatus.SUCCESS,
-      })
+      .innerJoinAndSelect(
+        'a.payment',
+        'payment',
+        '(payment.status = :paid OR a.refundedAt IS NOT NULL)',
+        { paid: PaymentStatus.SUCCESS },
+      )
       .leftJoinAndSelect('a.booking', 'booking')
       .leftJoinAndSelect('booking.user', 'tenant')
       .leftJoinAndSelect('booking.property', 'property')
@@ -1164,6 +1170,8 @@ export class AgentsService {
     return {
       owedKobo: sum(AllocationStatus.HELD),
       paidKobo: sum(AllocationStatus.RELEASED),
+      /** Paid out, then the tenant was refunded: TuCasa may take it back. */
+      toRecoverKobo: items.filter((i) => i.toRecover).reduce((t, i) => t + i.amountKobo, 0),
       items,
       payoutDetails: {
         bankName: agent.payoutBankName,
@@ -1496,5 +1504,95 @@ export class AgentsService {
       email: accepted ? agent.user.email : null,
       phoneNumber: accepted ? (agent.phoneNumber ?? agent.user.phoneNumber ?? null) : null,
     };
+  }
+
+  // ─── Refunds ───────────────────────────────────────────────
+
+  /**
+   * A payment was refunded: the agent loses the share it gave them. Safe to
+   * call more than once. Three cases:
+   * - never earned (lost-race payment, no ledger credit): just marked refunded;
+   * - earned, not yet paid out: the payable is reversed into the refund;
+   * - already paid out: recorded as an amount to recover from the agent.
+   */
+  async reverseAgentCommission(paymentId: string, reason: string) {
+    await this.dataSource.transaction(async (em) => {
+      const allocations = await em.find(PaymentAllocation, {
+        where: { paymentId, type: AllocationType.AGENT_COMMISSION },
+        lock: { mode: 'pessimistic_write' },
+      });
+      for (const a of allocations) {
+        if (a.status === AllocationStatus.REFUNDED) continue;
+        const earned = await em.exists(LedgerEntry, {
+          where: {
+            paymentId,
+            accountCode: LedgerAccountCode.AGENT_COMMISSION_PAYABLE,
+            entryType: LedgerEntryType.CREDIT,
+          },
+        });
+        const paidOut = a.status === AllocationStatus.RELEASED;
+        a.status = AllocationStatus.REFUNDED;
+        if (earned) {
+          a.refundedAt = new Date();
+          const base = {
+            bookingId: a.bookingId,
+            paymentId,
+            amountKobo: a.amountKobo,
+            metadata: { allocationId: a.id, agentId: a.agentId, reason },
+          };
+          await em.save(
+            em.create(LedgerEntry, [
+              {
+                ...base,
+                accountCode: paidOut
+                  ? LedgerAccountCode.AGENT_COMMISSION_RECOVERABLE
+                  : LedgerAccountCode.AGENT_COMMISSION_PAYABLE,
+                entryType: LedgerEntryType.DEBIT,
+                description: paidOut
+                  ? `Agent commission to recover after refund of booking ${a.bookingId}`
+                  : `Agent commission reversed by refund of booking ${a.bookingId}`,
+              },
+              {
+                ...base,
+                accountCode: LedgerAccountCode.REFUND_PAYABLE,
+                entryType: LedgerEntryType.CREDIT,
+                description: `Agent share returned to the refund of booking ${a.bookingId}`,
+              },
+            ]),
+          );
+        }
+        await em.save(a);
+        if (earned) void this.notifyCommissionReversed(a.id, paidOut);
+      }
+    });
+  }
+
+  private async notifyCommissionReversed(allocationId: string, paidOut: boolean) {
+    try {
+      const a = await this.allocationRepo.findOne({
+        where: { id: allocationId },
+        relations: ['booking', 'payment'],
+      });
+      if (!a?.agentId) return;
+      const agent = await this.agentRepo.findOne({ where: { id: a.agentId }, relations: ['user'] });
+      const amount = new Intl.NumberFormat('en-NG', {
+        style: 'currency',
+        currency: a.payment?.currency ?? 'NGN',
+        maximumFractionDigits: 0,
+      }).format(Number(a.amountKobo) / 100);
+      this.notify(
+        agent?.user?.email,
+        `Booking ${a.booking?.bookingReference ?? ''} was refunded`,
+        [
+          `The tenant's payment for booking ${a.booking?.bookingReference ?? ''} was refunded, so your ${amount} share no longer applies.`,
+          paidOut
+            ? 'TuCasa had already sent you this amount. Our team will contact you about it.'
+            : "It won't be paid to you.",
+        ],
+        { url: `${this.agentPortalUrl()}/earnings`, label: 'See your earnings' },
+      );
+    } catch (err) {
+      this.logger.warn(`notifyCommissionReversed failed: ${(err as Error).message}`);
+    }
   }
 }

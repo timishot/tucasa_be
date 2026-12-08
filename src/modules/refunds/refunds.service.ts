@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Payment, PaymentStatus } from '@entities/payments';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
+import { AgentsService } from '@/modules/agents/agents.service';
 
 @Injectable()
 export class RefundsService {
@@ -12,6 +13,7 @@ export class RefundsService {
     @InjectRepository(Payment)
     private readonly paymentRepo: Repository<Payment>,
     private readonly paystack: PaystackService,
+    private readonly agents: AgentsService,
   ) {}
 
   /** List all payments needing manual refund */
@@ -52,6 +54,7 @@ export class RefundsService {
       payment.status = PaymentStatus.REVERSED;
       payment.failureReason = `Refunded via Paystack (refund ID ${refund.refundId}). Reason: lost race.`;
       await this.paymentRepo.save(payment);
+      await this.agents.reverseAgentCommission(payment.id, 'Lost-race refund');
 
       return {
         message: `Refund initiated for ${payment.reference}`,

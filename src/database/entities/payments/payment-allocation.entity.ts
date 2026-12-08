@@ -98,6 +98,14 @@ export class PaymentAllocation {
   @Column({ type: 'uuid', nullable: true })
   releasedById: string | null;
 
+  /**
+   * Set when a refund reverses an allocation that had been earned (the
+   * payment had gone through). A lost-race payment's allocations are
+   * marked REFUNDED without it: they never counted.
+   */
+  @Column({ type: 'timestamp', nullable: true })
+  refundedAt: Date | null;
+
   @CreateDateColumn()
   createdAt: Date;
 }

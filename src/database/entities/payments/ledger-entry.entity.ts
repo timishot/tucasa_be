@@ -23,6 +23,8 @@ export enum LedgerAccountCode {
   /** Agent's share of a landlord's rent, owed until TuCasa pays it. */
   AGENT_COMMISSION_PAYABLE = 'AGENT_COMMISSION_PAYABLE',
   AGENT_PAYOUT_PAID = 'AGENT_PAYOUT_PAID',
+  /** Commission paid to an agent whose booking was later refunded: to win back. */
+  AGENT_COMMISSION_RECOVERABLE = 'AGENT_COMMISSION_RECOVERABLE',
 }
 
 @Entity('ledger_entries')
