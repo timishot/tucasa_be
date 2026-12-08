@@ -12,7 +12,6 @@ import {
   PaymentStatus,
 } from '@entities/payments';
 import { PaymentsService } from '@/modules/payments/payments.service';
-import { AgentsService } from '@/modules/agents/agents.service';
 
 @Injectable()
 export class PaystackWebhookService {
@@ -24,7 +23,6 @@ export class PaystackWebhookService {
     @InjectRepository(Payment)
     private readonly paymentRepo: Repository<Payment>,
     private readonly paymentsService: PaymentsService,
-    private readonly agents: AgentsService,
     private readonly config: ConfigService,
   ) {}
 
@@ -141,8 +139,8 @@ export class PaystackWebhookService {
             payment.status = PaymentStatus.REVERSED;
             payment.failureReason = `Refund confirmed by Paystack at ${new Date().toISOString()}`;
             await this.paymentRepo.save(payment);
-            // The agent's share of a refunded payment no longer applies.
-            await this.agents.reverseAgentCommission(payment.id, 'Paystack refund processed');
+            // No share of a refunded payment applies any more.
+            await this.paymentsService.reverseAllocations(payment.id, 'Paystack refund processed');
           }
           break;
         }

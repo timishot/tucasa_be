@@ -106,6 +106,13 @@ export class PaymentAllocation {
   @Column({ type: 'timestamp', nullable: true })
   refundedAt: Date | null;
 
+  /**
+   * When this share is approved for payout: the tenant's payment time plus
+   * two working days. Until then landlords and agents see it as pending.
+   */
+  @Column({ type: 'timestamp', nullable: true })
+  availableAt: Date | null;
+
   @CreateDateColumn()
   createdAt: Date;
 }

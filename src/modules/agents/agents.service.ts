@@ -58,6 +58,7 @@ import {
   UpdateAssignmentDto,
 } from '@/common/dto/agent.dto';
 import { MailService } from '@/modules/mail/mail.service';
+import { shareStage } from '@/common/utils/working-days';
 import { getAllowedOrigins } from '@/config/origins.config';
 
 /** User fields safe to show other parties (no auth or ban details). */
@@ -1122,6 +1123,7 @@ export class AgentsService {
       releasedAt: a.releasedAt,
       releaseReference: a.releaseReference,
       refundedAt: a.refundedAt,
+      ...shareStage(a, a.payment?.paidAt),
       /** Refunded after TuCasa had already paid the agent: to win back. */
       toRecover: !!a.refundedAt && !!a.releasedAt,
       paidByTenantAt: a.payment?.paidAt ?? null,
@@ -1165,11 +1167,13 @@ export class AgentsService {
       .andWhere('a.agentId = :agentId', { agentId: agent.id })
       .getMany();
     const items = rows.map((r) => this.commissionView(r));
-    const sum = (status: AllocationStatus) =>
-      items.filter((i) => i.status === status).reduce((t, i) => t + i.amountKobo, 0);
+    const sum = (stage: string) =>
+      items.filter((i) => i.stage === stage).reduce((t, i) => t + i.amountKobo, 0);
     return {
-      owedKobo: sum(AllocationStatus.HELD),
-      paidKobo: sum(AllocationStatus.RELEASED),
+      /** Tenant paid less than two working days ago: not approved yet. */
+      pendingKobo: sum('pending'),
+      owedKobo: sum('available'),
+      paidKobo: sum('paid'),
       /** Paid out, then the tenant was refunded: TuCasa may take it back. */
       toRecoverKobo: items.filter((i) => i.toRecover).reduce((t, i) => t + i.amountKobo, 0),
       items,
@@ -1234,6 +1238,13 @@ export class AgentsService {
       if (!a) throw new NotFoundException('Commission not found');
       if (a.status !== AllocationStatus.HELD) {
         throw new ConflictException('This commission has already been settled');
+      }
+      const payment = await em.findOne(Payment, { where: { id: a.paymentId } });
+      const { stage, availableAt } = shareStage(a, payment?.paidAt);
+      if (stage === 'pending') {
+        throw new BadRequestException(
+          `This commission is on hold until ${availableAt?.toDateString()}, two working days after the tenant paid.`,
+        );
       }
       a.status = AllocationStatus.RELEASED;
       a.releasedAt = new Date();
@@ -1507,67 +1518,9 @@ export class AgentsService {
   }
 
   // ─── Refunds ───────────────────────────────────────────────
+  // PaymentsService.reverseAllocations takes the share back; this tells the agent.
 
-  /**
-   * A payment was refunded: the agent loses the share it gave them. Safe to
-   * call more than once. Three cases:
-   * - never earned (lost-race payment, no ledger credit): just marked refunded;
-   * - earned, not yet paid out: the payable is reversed into the refund;
-   * - already paid out: recorded as an amount to recover from the agent.
-   */
-  async reverseAgentCommission(paymentId: string, reason: string) {
-    await this.dataSource.transaction(async (em) => {
-      const allocations = await em.find(PaymentAllocation, {
-        where: { paymentId, type: AllocationType.AGENT_COMMISSION },
-        lock: { mode: 'pessimistic_write' },
-      });
-      for (const a of allocations) {
-        if (a.status === AllocationStatus.REFUNDED) continue;
-        const earned = await em.exists(LedgerEntry, {
-          where: {
-            paymentId,
-            accountCode: LedgerAccountCode.AGENT_COMMISSION_PAYABLE,
-            entryType: LedgerEntryType.CREDIT,
-          },
-        });
-        const paidOut = a.status === AllocationStatus.RELEASED;
-        a.status = AllocationStatus.REFUNDED;
-        if (earned) {
-          a.refundedAt = new Date();
-          const base = {
-            bookingId: a.bookingId,
-            paymentId,
-            amountKobo: a.amountKobo,
-            metadata: { allocationId: a.id, agentId: a.agentId, reason },
-          };
-          await em.save(
-            em.create(LedgerEntry, [
-              {
-                ...base,
-                accountCode: paidOut
-                  ? LedgerAccountCode.AGENT_COMMISSION_RECOVERABLE
-                  : LedgerAccountCode.AGENT_COMMISSION_PAYABLE,
-                entryType: LedgerEntryType.DEBIT,
-                description: paidOut
-                  ? `Agent commission to recover after refund of booking ${a.bookingId}`
-                  : `Agent commission reversed by refund of booking ${a.bookingId}`,
-              },
-              {
-                ...base,
-                accountCode: LedgerAccountCode.REFUND_PAYABLE,
-                entryType: LedgerEntryType.CREDIT,
-                description: `Agent share returned to the refund of booking ${a.bookingId}`,
-              },
-            ]),
-          );
-        }
-        await em.save(a);
-        if (earned) void this.notifyCommissionReversed(a.id, paidOut);
-      }
-    });
-  }
-
-  private async notifyCommissionReversed(allocationId: string, paidOut: boolean) {
+  async notifyCommissionReversed(allocationId: string, paidOut: boolean) {
     try {
       const a = await this.allocationRepo.findOne({
         where: { id: allocationId },

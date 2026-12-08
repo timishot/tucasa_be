@@ -35,6 +35,15 @@ export class PaymentsController {
     return this.paymentsService.initializePayment(dto.bookingId, user);
   }
 
+  @Get('landlord/earnings')
+  @Roles([ROLE.LANDLORD])
+  @ApiOperation({
+    summary: "The landlord's rent from paid bookings: pending (2 working-day hold), available, paid",
+  })
+  async landlordEarnings(@CurrentUser() user: Users) {
+    return this.paymentsService.landlordEarnings(user.id);
+  }
+
   @Get('verify')
   @Roles([ROLE.TENANT])
   @ApiOperation({ summary: 'Verify a payment after Paystack redirect' })

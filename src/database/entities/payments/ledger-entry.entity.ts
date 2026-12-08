@@ -25,6 +25,8 @@ export enum LedgerAccountCode {
   AGENT_PAYOUT_PAID = 'AGENT_PAYOUT_PAID',
   /** Commission paid to an agent whose booking was later refunded: to win back. */
   AGENT_COMMISSION_RECOVERABLE = 'AGENT_COMMISSION_RECOVERABLE',
+  /** Rent paid out to a landlord whose booking was later refunded: to win back. */
+  LANDLORD_PAYOUT_RECOVERABLE = 'LANDLORD_PAYOUT_RECOVERABLE',
 }
 
 @Entity('ledger_entries')

@@ -17,6 +17,7 @@ import {
   PaymentChannel,
   PaymentAllocation,
   AllocationType,
+  AllocationStatus,
   BeneficiaryType,
   PaymentEvent,
   PaymentEventProcessingStatus,
@@ -31,6 +32,8 @@ import { RentalConditions } from '@entities/property/rental-conditions.entity';
 import { Users } from '@database/entities';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { AgentsService } from '@/modules/agents/agents.service';
+import { payoutAvailableAt, shareStage } from '@/common/utils/working-days';
+import { Landlord } from '@entities/landlord/landlord.entity';
 
 @Injectable()
 export class PaymentsService {
@@ -340,6 +343,15 @@ export class PaymentsService {
       lockedPayment.gatewayResponse = verifyResult.gatewayResponse;
       await manager.save(lockedPayment);
 
+      // Shares are held two working days before they can be paid out.
+      const availableAt = payoutAvailableAt(lockedPayment.paidAt);
+      await manager.update(
+        PaymentAllocation,
+        { paymentId: lockedPayment.id },
+        { availableAt },
+      );
+      allocations.forEach((a) => (a.availableAt = availableAt));
+
       await manager.update(Booking, booking.id, {
         status: BookingStatus.COMPLETED,
         confirmedAt: booking.confirmedAt || new Date(),
@@ -506,20 +518,7 @@ export class PaymentsService {
       description: `Payment received for booking ${payment.bookingId}`,
     });
 
-    const accountFor = (type: AllocationType): LedgerAccountCode => {
-      switch (type) {
-        case AllocationType.RENT:
-          return LedgerAccountCode.LANDLORD_PAYABLE;
-        case AllocationType.AGREEMENT_FEE:
-          return LedgerAccountCode.AGREEMENT_FEE_PAYABLE;
-        case AllocationType.CAUTION_FEE:
-          return LedgerAccountCode.CAUTION_DEPOSIT_LIABILITY;
-        case AllocationType.COMMISSION:
-          return LedgerAccountCode.TU_CASA_COMMISSION_REVENUE;
-        case AllocationType.AGENT_COMMISSION:
-          return LedgerAccountCode.AGENT_COMMISSION_PAYABLE;
-      }
-    };
+    const accountFor = (type: AllocationType) => this.accountFor(type);
 
     for (const alloc of payment.allocations) {
       if (alloc.amountKobo > 0) {
@@ -571,5 +570,166 @@ export class PaymentsService {
       mobile_money: PaymentChannel.MOBILE_MONEY,
     };
     return map[channel] || PaymentChannel.UNKNOWN;
+  }
+
+  /** The ledger account an allocation of this type is credited to. */
+  private accountFor(type: AllocationType): LedgerAccountCode {
+    switch (type) {
+      case AllocationType.RENT:
+        return LedgerAccountCode.LANDLORD_PAYABLE;
+      case AllocationType.AGREEMENT_FEE:
+        return LedgerAccountCode.AGREEMENT_FEE_PAYABLE;
+      case AllocationType.CAUTION_FEE:
+        return LedgerAccountCode.CAUTION_DEPOSIT_LIABILITY;
+      case AllocationType.COMMISSION:
+        return LedgerAccountCode.TU_CASA_COMMISSION_REVENUE;
+      case AllocationType.AGENT_COMMISSION:
+        return LedgerAccountCode.AGENT_COMMISSION_PAYABLE;
+    }
+  }
+
+  /** Where money already paid out is booked when a refund claws it back. */
+  private recoverableFor(type: AllocationType): LedgerAccountCode {
+    if (type === AllocationType.AGENT_COMMISSION) return LedgerAccountCode.AGENT_COMMISSION_RECOVERABLE;
+    if (type === AllocationType.RENT) return LedgerAccountCode.LANDLORD_PAYOUT_RECOVERABLE;
+    return this.accountFor(type);
+  }
+
+  // ═════════════════════════════════════════════════════════════
+  // REFUNDS: take every share of the payment back
+  // ═════════════════════════════════════════════════════════════
+
+  /**
+   * A payment was refunded, so none of its shares apply any more: the
+   * landlord's rent, TuCasa's commission, fees and the agent's share. Safe
+   * to call more than once. For each share:
+   * - never earned (lost-race payment: no ledger credit): marked refunded;
+   * - earned, not paid out: its payable/revenue is debited into REFUND_PAYABLE;
+   * - already paid out: booked as an amount to recover instead.
+   */
+  async reverseAllocations(paymentId: string, reason: string): Promise<void> {
+    const agentShares: { id: string; paidOut: boolean }[] = [];
+    await this.dataSource.transaction(async (manager) => {
+      const allocations = await manager.find(PaymentAllocation, {
+        where: { paymentId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      for (const a of allocations) {
+        if (a.status === AllocationStatus.REFUNDED) continue;
+        const account = this.accountFor(a.type);
+        const earned = await manager.exists(LedgerEntry, {
+          where: { paymentId, accountCode: account, entryType: LedgerEntryType.CREDIT },
+        });
+        const paidOut = a.status === AllocationStatus.RELEASED;
+        a.status = AllocationStatus.REFUNDED;
+        if (earned) {
+          a.refundedAt = new Date();
+          const base = {
+            bookingId: a.bookingId,
+            paymentId,
+            amountKobo: a.amountKobo,
+            metadata: { allocationId: a.id, type: a.type, reason },
+          };
+          await manager.save(
+            manager.create(LedgerEntry, [
+              {
+                ...base,
+                accountCode: paidOut ? this.recoverableFor(a.type) : account,
+                entryType: LedgerEntryType.DEBIT,
+                description: paidOut
+                  ? `${a.type} already paid out, to recover after refund of booking ${a.bookingId}`
+                  : `${a.type} reversed by refund of booking ${a.bookingId}`,
+              },
+              {
+                ...base,
+                accountCode: LedgerAccountCode.REFUND_PAYABLE,
+                entryType: LedgerEntryType.CREDIT,
+                description: `${a.type} returned to the refund of booking ${a.bookingId}`,
+              },
+            ]),
+          );
+          if (a.type === AllocationType.AGENT_COMMISSION) {
+            agentShares.push({ id: a.id, paidOut });
+          }
+        }
+        await manager.save(a);
+      }
+    });
+    for (const s of agentShares) this.agents.notifyCommissionReversed(s.id, s.paidOut);
+  }
+
+  // ═════════════════════════════════════════════════════════════
+  // LANDLORD EARNINGS
+  // ═════════════════════════════════════════════════════════════
+
+  /** The signed-in landlord's rent from paid bookings, by stage. */
+  async landlordEarnings(userId: string) {
+    const landlord = await this.dataSource
+      .getRepository(Landlord)
+      .findOne({ where: { userId } });
+    if (!landlord) throw new NotFoundException('Landlord profile not found');
+
+    const rows = await this.dataSource
+      .getRepository(PaymentAllocation)
+      .createQueryBuilder('a')
+      .innerJoinAndSelect(
+        'a.payment',
+        'payment',
+        '(payment.status = :paid OR a.refundedAt IS NOT NULL)',
+        { paid: PaymentStatus.SUCCESS },
+      )
+      .leftJoinAndSelect('a.booking', 'booking')
+      .leftJoinAndSelect('booking.user', 'tenant')
+      .leftJoinAndSelect('booking.property', 'property')
+      .where('a.type = :type', { type: AllocationType.RENT })
+      .andWhere('a.beneficiaryId = :landlordId', { landlordId: landlord.id })
+      .orderBy('payment.paidAt', 'DESC')
+      .getMany();
+
+    // The agent's share of the same payment, so the landlord sees why the
+    // rent is lower than the listed price.
+    const paymentIds = rows.map((r) => r.paymentId);
+    const agentShares = paymentIds.length
+      ? await this.dataSource.getRepository(PaymentAllocation).find({
+          where: { paymentId: In(paymentIds), type: AllocationType.AGENT_COMMISSION },
+        })
+      : [];
+    const agentByPayment = new Map(agentShares.map((a) => [a.paymentId, Number(a.amountKobo)]));
+
+    const items = rows.map((r) => {
+      const { stage, availableAt } = shareStage(r, r.payment?.paidAt);
+      const tenant = r.booking?.user;
+      return {
+        id: r.id,
+        amountKobo: Number(r.amountKobo),
+        agentShareKobo: agentByPayment.get(r.paymentId) ?? 0,
+        currency: r.payment?.currency ?? 'NGN',
+        stage,
+        availableAt,
+        paidByTenantAt: r.payment?.paidAt ?? null,
+        releasedAt: r.releasedAt,
+        refundedAt: r.refundedAt,
+        booking: r.booking
+          ? {
+              id: r.booking.id,
+              bookingReference: r.booking.bookingReference,
+              propertyId: r.booking.propertyId,
+              propertyAddress: r.booking.property?.address ?? null,
+              tenantName:
+                [tenant?.firstName, tenant?.lastName].filter(Boolean).join(' ') ||
+                tenant?.name ||
+                null,
+            }
+          : null,
+      };
+    });
+    const total = (stage: string) =>
+      items.filter((i) => i.stage === stage).reduce((t, i) => t + i.amountKobo, 0);
+    return {
+      pendingKobo: total('pending'),
+      availableKobo: total('available'),
+      paidKobo: total('paid'),
+      items,
+    };
   }
 }
