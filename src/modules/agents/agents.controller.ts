@@ -67,6 +67,13 @@ export class AgentsController {
     return this.agents.myProperties(user.id);
   }
 
+  @Get('me/properties/:id')
+  @Roles([ROLE.AGENT])
+  @ApiOperation({ summary: 'One property the signed-in agent looks after, in full' })
+  myProperty(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
+    return this.agents.myProperty(user.id, id);
+  }
+
   @Get('me/bookings')
   @Roles([ROLE.AGENT])
   @ApiOperation({ summary: 'Bookings the signed-in agent may handle' })

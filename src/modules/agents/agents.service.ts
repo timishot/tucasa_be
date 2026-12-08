@@ -904,11 +904,65 @@ export class AgentsService {
     };
   }
 
+  /**
+   * The agent only earns on bookings they accepted themselves: a place
+   * rented before they joined, or accepted by the landlord, pays them nothing.
+   */
+  private acceptedBy(b: Booking, userId: string) {
+    return (
+      b.confirmedBy === userId &&
+      (b.status === BookingStatus.CONFIRMED || b.status === BookingStatus.COMPLETED)
+    );
+  }
+
+  private bookingView(
+    b: Booking,
+    row: { property: Property; assignment: AgentAssignment },
+    userId: string,
+  ) {
+    const card = this.propertyCard(row.property);
+    const shareAmount = Math.round(card.price * row.assignment.commissionPct) / 100;
+    const acceptedByMe = this.acceptedBy(b, userId);
+    return {
+      id: b.id,
+      bookingReference: b.bookingReference,
+      status: b.status,
+      moveInDate: b.moveInDate,
+      numberOfPeople: b.numberOfPeople,
+      specialRequests: b.specialRequests,
+      createdAt: b.createdAt,
+      confirmedAt: b.confirmedAt,
+      completedAt: b.completedAt,
+      paymentWindowExpiresAt: b.paymentWindowExpiresAt,
+      tenant: toPublicUser(b.user),
+      property: card,
+      ...this.scopeView(row.assignment),
+      acceptedByMe,
+      /** The agent's share of one rent period at the listed price. */
+      shareAmount,
+      /** What this booking earns the agent: the share if they accepted it, else 0. */
+      commissionAmount: acceptedByMe ? shareAmount : 0,
+    };
+  }
+
   async myProperties(userId: string) {
     const rows = await this.propertiesFor(await this.activeAssignments(userId));
+    const mine = rows.length
+      ? await this.bookingRepo.find({
+          where: {
+            propertyId: In(rows.map((r) => r.property.id)),
+            confirmedBy: userId,
+            status: In([BookingStatus.CONFIRMED, BookingStatus.COMPLETED]),
+          },
+          select: { id: true, propertyId: true },
+        })
+      : [];
+    const acceptedHere = new Set(mine.map((b) => b.propertyId));
     return rows.map(({ property, assignment }) => ({
       ...this.propertyCard(property),
       ...this.scopeView(assignment),
+      /** The agent accepted a live booking here, so they earn on it. */
+      acceptedByMe: acceptedHere.has(property.id),
     }));
   }
 
@@ -930,27 +984,49 @@ export class AgentsService {
       order: { createdAt: 'DESC' },
       take: 200,
     });
-    return bookings.map((b) => {
-      const { property, assignment } = byProperty.get(b.propertyId)!;
-      const card = this.propertyCard(property);
-      return {
-        id: b.id,
-        bookingReference: b.bookingReference,
-        status: b.status,
-        moveInDate: b.moveInDate,
-        numberOfPeople: b.numberOfPeople,
-        specialRequests: b.specialRequests,
-        createdAt: b.createdAt,
-        confirmedAt: b.confirmedAt,
-        completedAt: b.completedAt,
-        paymentWindowExpiresAt: b.paymentWindowExpiresAt,
-        tenant: toPublicUser(b.user),
-        property: card,
-        ...this.scopeView(assignment),
-        /** The agent's share of one rent period at the listed price. */
-        commissionAmount: Math.round(card.price * assignment.commissionPct) / 100,
-      };
-    });
+    return bookings.map((b) => this.bookingView(b, byProperty.get(b.propertyId)!, userId));
+  }
+
+  /** Full details of one property the agent looks after, with its bookings. */
+  async myProperty(userId: string, propertyId: string) {
+    const assignments = await this.activeAssignments(userId);
+    const assignment = assignments.find(
+      (a) => !a.propertyIds?.length || a.propertyIds.includes(propertyId),
+    );
+    const property = assignment
+      ? await this.propertyRepo.findOne({
+          where: { id: propertyId, landlordId: assignment.landlordId },
+          relations: [
+            'media',
+            'spaceOverview',
+            'area',
+            'amenities',
+            'rentalConditions',
+            'rentalConditions.customFees',
+            'rulesPreferences',
+          ],
+        })
+      : null;
+    if (!assignment || !property) throw new NotFoundException('Property not found');
+
+    const row = { property, assignment };
+    const bookings = assignment.permissions?.bookings
+      ? await this.bookingRepo.find({
+          where: { propertyId },
+          relations: ['user'],
+          order: { createdAt: 'DESC' },
+          take: 50,
+        })
+      : [];
+    const { landlord: _landlord, bookings: _b, ...details } = property;
+    return {
+      ...details,
+      price: Number(property.price),
+      ...this.scopeView(assignment),
+      image: property.media?.imageUrls?.[0] ?? null,
+      bookings: bookings.map((b) => this.bookingView(b, row, userId)),
+      acceptedByMe: bookings.some((b) => this.acceptedBy(b, userId)),
+    };
   }
 
   /**
