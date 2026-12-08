@@ -418,6 +418,7 @@ import { OwnsProperty } from '@/common/guards/property-owner.guard';
 import { PropertiesService } from '@/modules/properties/properties.service';
 import { LandlordsService } from '@/modules/landords/landlords.service';
 import { BookingsService } from '@/modules/booking/booking.service';
+import { AgentsService } from '@/modules/agents/agents.service';
 import { BookingStatus } from '@entities/booking/booking.entity';
 
 @ApiTags('Bookings')
@@ -427,6 +428,7 @@ export class BookingsController {
     private readonly bookingsService: BookingsService,
     private readonly propertiesService: PropertiesService,
     private readonly landlordsService: LandlordsService,
+    private readonly agentsService: AgentsService,
   ) {}
 
   @Post()
@@ -612,7 +614,8 @@ export class BookingsController {
 
   /**
    * A booking (with the tenant's contact details) is visible to the tenant
-   * who made it, the landlord/agent who owns the property, and admins.
+   * who made it, the landlord who owns the property, an agent the landlord
+   * lets handle bookings for it, and admins.
    */
   private async assertCanViewBooking(
     booking: { userId: string; propertyId: string; property?: { landlordId?: string } },
@@ -625,6 +628,12 @@ export class BookingsController {
       booking.property?.landlordId ??
       (await this.propertiesService.findById(booking.propertyId)).landlordId;
     if (landlord && landlordId === landlord.id) return;
+    if (
+      user.role === ROLE.AGENT &&
+      (await this.agentsService.canAgentDo(user.id, booking.propertyId, 'bookings'))
+    ) {
+      return;
+    }
 
     // 404 rather than 403 so booking ids/references can't be probed.
     throw new NotFoundException('Booking not found');
@@ -680,9 +689,14 @@ export class BookingsController {
     const property = await this.propertiesService.findById(booking.propertyId);
     const landlord = await this.landlordsService.findByUserId(user.id);
 
-    if (user.role !== Role.ADMIN && property.landlordId !== landlord?.id) {
+    const allowed =
+      user.role === Role.ADMIN ||
+      (!!landlord && property.landlordId === landlord.id) ||
+      (user.role === Role.AGENT &&
+        (await this.agentsService.canAgentDo(user.id, property.id, 'bookings')));
+    if (!allowed) {
       throw new ForbiddenException(
-        'You can only update bookings for your own properties',
+        'You can only update bookings for properties you look after',
       );
     }
 

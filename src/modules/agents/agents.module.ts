@@ -1,5 +1,7 @@
 // modules/agents/agents.module.ts
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { Booking } from '@entities/booking/booking.entity';
 import { DatabaseModule } from '@/database/database.module';
 import { MailModule } from '@/modules/mail/mail.module';
 import {
@@ -11,7 +13,7 @@ import {
 import { AgentsService } from './agents.service';
 
 @Module({
-  imports: [DatabaseModule, MailModule],
+  imports: [DatabaseModule, MailModule, TypeOrmModule.forFeature([Booking])],
   controllers: [
     AgentsController,
     AgentAssignmentsController,

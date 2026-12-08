@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'crypto';
-import { DataSource, IsNull, Repository } from 'typeorm';
+import { DataSource, In, IsNull, Repository } from 'typeorm';
 import { Users } from '@database/entities';
 import { Role } from '@/common/enums/role.enum';
 import { Landlord } from '@entities/landlord/landlord.entity';
@@ -31,6 +31,8 @@ import {
   AgentRequestStatus,
 } from '@entities/agent/agent-request.entity';
 import { AgentCode } from '@entities/agent/agent-code.entity';
+import { Property } from '@entities/property/property.entity';
+import { Booking, BookingStatus } from '@entities/booking/booking.entity';
 import {
   AgentListQueryDto,
   ApplyAgentDto,
@@ -82,6 +84,10 @@ export class AgentsService {
     private readonly userRepo: Repository<Users>,
     @InjectRepository(AgentCode)
     private readonly codeRepo: Repository<AgentCode>,
+    @InjectRepository(Property)
+    private readonly propertyRepo: Repository<Property>,
+    @InjectRepository(Booking)
+    private readonly bookingRepo: Repository<Booking>,
     private readonly dataSource: DataSource,
     private readonly mail: MailService,
   ) {}
@@ -840,5 +846,133 @@ export class AgentsService {
     if (code.usedById) throw new ConflictException('This code has been used');
     await this.codeRepo.delete(id);
     return { deleted: true };
+  }
+
+  // ─── Agent portal: what the agent looks after ──────────────
+
+  /** The signed-in agent's live assignments (agent active, assignment active). */
+  private async activeAssignments(userId: string) {
+    return this.assignmentRepo.find({
+      where: {
+        status: AssignmentStatus.ACTIVE,
+        agent: { userId, status: AgentStatus.ACTIVE },
+      },
+      relations: ['agent', 'landlord', 'landlord.user'],
+    });
+  }
+
+  /** Properties an assignment covers: all the landlord's, or the chosen ones. */
+  private async propertiesFor(assignments: AgentAssignment[]) {
+    const out: { property: Property; assignment: AgentAssignment }[] = [];
+    for (const a of assignments) {
+      const properties = await this.propertyRepo.find({
+        where: {
+          landlordId: a.landlordId,
+          ...(a.propertyIds?.length && { id: In(a.propertyIds) }),
+        },
+        relations: ['media'],
+        order: { createdAt: 'DESC' },
+      });
+      properties.forEach((property) => out.push({ property, assignment: a }));
+    }
+    return out;
+  }
+
+  private propertyCard(p: Property) {
+    return {
+      id: p.id,
+      status: p.status,
+      propertyType: p.propertyType,
+      listingType: p.listingType,
+      street: p.street,
+      address: p.address,
+      lga: p.lga,
+      state: p.state,
+      price: Number(p.price),
+      currency: p.currency,
+      period: p.period,
+      image: p.media?.imageUrls?.[0] ?? null,
+    };
+  }
+
+  private scopeView(a: AgentAssignment) {
+    return {
+      assignmentId: a.id,
+      landlord: { id: a.landlordId, name: this.landlordName(a.landlord) },
+      commissionPct: a.commissionPct,
+      permissions: a.permissions,
+    };
+  }
+
+  async myProperties(userId: string) {
+    const rows = await this.propertiesFor(await this.activeAssignments(userId));
+    return rows.map(({ property, assignment }) => ({
+      ...this.propertyCard(property),
+      ...this.scopeView(assignment),
+    }));
+  }
+
+  /** Bookings on the properties of landlords who let this agent handle bookings. */
+  async myBookings(userId: string, status?: BookingStatus) {
+    const assignments = (await this.activeAssignments(userId)).filter(
+      (a) => a.permissions?.bookings,
+    );
+    const rows = await this.propertiesFor(assignments);
+    if (!rows.length) return [];
+    const byProperty = new Map(rows.map((r) => [r.property.id, r]));
+
+    const bookings = await this.bookingRepo.find({
+      where: {
+        propertyId: In([...byProperty.keys()]),
+        ...(status && { status }),
+      },
+      relations: ['user'],
+      order: { createdAt: 'DESC' },
+      take: 200,
+    });
+    return bookings.map((b) => {
+      const { property, assignment } = byProperty.get(b.propertyId)!;
+      const card = this.propertyCard(property);
+      return {
+        id: b.id,
+        bookingReference: b.bookingReference,
+        status: b.status,
+        moveInDate: b.moveInDate,
+        numberOfPeople: b.numberOfPeople,
+        specialRequests: b.specialRequests,
+        createdAt: b.createdAt,
+        confirmedAt: b.confirmedAt,
+        completedAt: b.completedAt,
+        paymentWindowExpiresAt: b.paymentWindowExpiresAt,
+        tenant: toPublicUser(b.user),
+        property: card,
+        ...this.scopeView(assignment),
+        /** The agent's share of one rent period at the listed price. */
+        commissionAmount: Math.round(card.price * assignment.commissionPct) / 100,
+      };
+    });
+  }
+
+  /**
+   * Can this user act for a property's landlord? Used by the bookings
+   * module to let agents see and answer bookings they're allowed to.
+   */
+  async canAgentDo(
+    userId: string,
+    propertyId: string,
+    permission: keyof AgentPermissions,
+  ): Promise<boolean> {
+    const property = await this.propertyRepo.findOne({
+      where: { id: propertyId },
+      select: { id: true, landlordId: true },
+    });
+    if (!property) return false;
+    const assignments = await this.activeAssignments(userId);
+    return assignments.some(
+      (a) =>
+        a.landlordId === property.landlordId &&
+        a.permissions?.[permission] &&
+        (!a.propertyIds?.length || a.propertyIds.includes(propertyId)),
+    );
   }
 }

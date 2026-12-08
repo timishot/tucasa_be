@@ -18,6 +18,7 @@ import { Users } from '@/database/entities';
 import {
   AgentListQueryDto,
   AgentRequestListQueryDto,
+  AgentBookingsQueryDto,
   ApplyAgentDto,
   CreateAgentCodeDto,
   RejectAgentDto,
@@ -57,6 +58,20 @@ export class AgentsController {
   @ApiOperation({ summary: 'Become an agent during onboarding (TuCasa or personal)' })
   apply(@Body() dto: ApplyAgentDto, @CurrentUser() user: Users) {
     return this.agents.apply(user, dto);
+  }
+
+  @Get('me/properties')
+  @Roles([ROLE.AGENT])
+  @ApiOperation({ summary: "Properties the signed-in agent looks after" })
+  myProperties(@CurrentUser() user: Users) {
+    return this.agents.myProperties(user.id);
+  }
+
+  @Get('me/bookings')
+  @Roles([ROLE.AGENT])
+  @ApiOperation({ summary: 'Bookings the signed-in agent may handle' })
+  myBookings(@CurrentUser() user: Users, @Query() query: AgentBookingsQueryDto) {
+    return this.agents.myBookings(user.id, query.status);
   }
 
   @Get('me')

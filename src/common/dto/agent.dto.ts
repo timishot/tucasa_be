@@ -21,6 +21,7 @@ import {
 } from '@entities/agent/agent-profile.entity';
 import { AssignmentStatus } from '@entities/agent/agent-assignment.entity';
 import { AgentRequestStatus } from '@entities/agent/agent-request.entity';
+import { BookingStatus } from '@entities/booking/booking.entity';
 
 export class AgentPermissionsDto {
   @IsBoolean() bookings: boolean;
@@ -181,4 +182,8 @@ export class CreateAgentCodeDto {
   @ApiPropertyOptional({ example: 14, description: 'Omit for no expiry' })
   @IsOptional() @IsNumber({ maxDecimalPlaces: 0 }) @Min(1) @Max(90)
   expiresInDays?: number;
+}
+
+export class AgentBookingsQueryDto {
+  @IsOptional() @IsEnum(BookingStatus) status?: BookingStatus;
 }
