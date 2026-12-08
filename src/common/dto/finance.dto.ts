@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { PaymentStatus } from '@entities/payments/payment.entity';
 import { LedgerAccountCode } from '@entities/payments/ledger-entry.entity';
 
@@ -54,4 +54,10 @@ export class PayoutSettingsDto {
   @ApiPropertyOptional({ description: 'Shares above this (kobo) wait for approval; null for no limit', nullable: true })
   @IsOptional() @Type(() => Number) @IsInt() @Min(0)
   approvalThresholdKobo?: number | null;
+}
+
+export class PricingSettingsDto {
+  @ApiProperty({ description: "TuCasa's service fee, as a percentage of the rent", example: 10 })
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(50)
+  serviceFeePct: number;
 }

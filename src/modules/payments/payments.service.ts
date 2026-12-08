@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository, Not, In } from 'typeorm';
+import { PricingService } from '@/modules/pricing/pricing.service';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 
@@ -53,6 +54,7 @@ export class PaymentsService {
     private readonly agents: AgentsService,
     private readonly dataSource: DataSource,
     private readonly config: ConfigService,
+    private readonly pricing: PricingService,
   ) {}
 
   // ═════════════════════════════════════════════════════════════
@@ -433,7 +435,7 @@ export class PaymentsService {
       throw new BadRequestException('Property price is not set');
 
     const rentKobo = Math.round(Number(property.price) * 100);
-    const commissionKobo = Math.round(rentKobo * 0.1);
+    const commissionKobo = Math.round(rentKobo * (await this.pricing.serviceFeeRate()));
 
     const rentalConditions = await this.rentalConditionsRepo.findOne({
       where: { propertyId: property.id },

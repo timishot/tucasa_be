@@ -55,7 +55,7 @@ export const ACCOUNT_INFO: Record<LedgerAccountCode, { label: string; kind: 'ass
   LANDLORD_PAYABLE: { label: 'Rent owed to landlords', kind: 'liability' },
   AGREEMENT_FEE_PAYABLE: { label: 'Agreement fees owed', kind: 'liability' },
   CAUTION_DEPOSIT_LIABILITY: { label: 'Caution deposits held', kind: 'liability' },
-  TU_CASA_COMMISSION_REVENUE: { label: "TuCasa's 10% commission", kind: 'revenue' },
+  TU_CASA_COMMISSION_REVENUE: { label: "TuCasa's service fee", kind: 'revenue' },
   REFUND_PAYABLE: { label: 'Refunds owed to tenants', kind: 'liability' },
   PAYSTACK_FEES_EXPENSE: { label: 'Paystack fees', kind: 'expense' },
   LANDLORD_PAYOUT_PAID: { label: 'Rent paid out to landlords', kind: 'settled' },

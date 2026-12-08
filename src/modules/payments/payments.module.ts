@@ -25,11 +25,13 @@ import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { RefundsController } from '@/modules/refunds/refunds.controller';
 import { AgentsModule } from '@/modules/agents/agents.module';
+import { PricingModule } from '@/modules/pricing/pricing.module';
 
 @Module({
   imports: [
     ConfigModule,
     AgentsModule,
+    PricingModule,
     PaystackModule,
     MailModule,
     TypeOrmModule.forFeature([
