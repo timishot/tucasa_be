@@ -798,7 +798,17 @@ export class BookingsController {
     const successfulPayment = payments.find((p) => p.status === 'SUCCESS');
     const decisivePayment = successfulPayment || latestPayment;
 
-    if (!decisivePayment) {
+    // A refunded payment is REVERSED; if nothing else succeeded, say so.
+    const refundedPayment = !successfulPayment
+      ? payments.find((p) => p.status === 'REVERSED')
+      : undefined;
+
+    if (refundedPayment) {
+      response.paymentStatus = 'REFUNDED';
+      response.paidAt = refundedPayment.paidAt;
+      response.paymentReference =
+        refundedPayment.paystackReference || refundedPayment.reference;
+    } else if (!decisivePayment) {
       response.paymentStatus = 'UNPAID';
     } else {
       switch (decisivePayment.status) {

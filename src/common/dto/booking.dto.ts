@@ -484,9 +484,9 @@ export class BookingResponseDto {
   @ApiProperty() @Type(() => Date) updatedAt: Date;
 
   @ApiPropertyOptional({
-    enum: ['UNPAID', 'PENDING', 'PAID', 'FAILED', 'REQUIRES_REVIEW'],
+    enum: ['UNPAID', 'PENDING', 'PAID', 'FAILED', 'REQUIRES_REVIEW', 'REFUNDED'],
   })
-  paymentStatus?: 'UNPAID' | 'PENDING' | 'PAID' | 'FAILED' | 'REQUIRES_REVIEW';
+  paymentStatus?: 'UNPAID' | 'PENDING' | 'PAID' | 'FAILED' | 'REQUIRES_REVIEW' | 'REFUNDED';
 
   @ApiPropertyOptional() paymentReference?: string;
   @ApiPropertyOptional() paidAt?: Date | null;
