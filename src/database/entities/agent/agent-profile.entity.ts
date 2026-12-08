@@ -22,9 +22,15 @@ export enum AgentKind {
   PERSONAL = 'personal',
 }
 
+/**
+ * pending: applied to be a TuCasa agent, waiting for an admin.
+ * rejected: an admin turned the application down (role is back to tenant).
+ */
 export enum AgentStatus {
+  PENDING = 'pending',
   ACTIVE = 'active',
   SUSPENDED = 'suspended',
+  REJECTED = 'rejected',
 }
 
 /** TuCasa caretakers always earn this share of the rent. */
@@ -70,6 +76,13 @@ export class AgentProfile {
 
   @Column({ type: 'text', nullable: true })
   bio: string;
+
+  /** Admin who approved or rejected a TuCasa application. */
+  @Column({ type: 'uuid', nullable: true })
+  reviewedById: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  rejectionReason: string | null;
 
   /** Admin (tucasa) or landlord user (personal) who added the agent. */
   @Column({ type: 'uuid', nullable: true })

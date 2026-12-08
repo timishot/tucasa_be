@@ -84,13 +84,44 @@ export class MailService {
       <p>${escapeHtml(landlordName)} has invited you to be their agent on Tu Casa,
       earning ${commissionPct}% of the rent on the bookings you manage.</p>
       <p><a href="${acceptUrl}">See the invitation</a></p>
-      <p>Sign in with this email address to accept or decline it.</p>
+      <p>Sign in, or create a free account, with this email address to accept or decline it.</p>
       <p>Best regards,<br>Tu Casa</p>
     `;
     await this.sendWithRetry({
       to,
       from,
       subject: `${landlordName} invited you to be their agent on Tu Casa`,
+      html,
+    });
+  }
+
+  async sendAgentApplicationResultEmail(
+    to: string,
+    approved: boolean,
+    portalUrl: string,
+    reason?: string | null,
+  ): Promise<void> {
+    const from = this.configService.get<string>('mail.from', 'noreply@tucasa.me');
+    const html = approved
+      ? `
+      <h4>Welcome to the team,</h4>
+      <p>Your application to be a TuCasa agent has been approved.</p>
+      <p><a href="${portalUrl}">Open the agent portal</a></p>
+      <p>Best regards,<br>Tu Casa</p>
+    `
+      : `
+      <h4>Hello,</h4>
+      <p>Thank you for applying to be a TuCasa agent. We can't take your application forward right now.</p>
+      ${reason ? `<p>${escapeHtml(reason)}</p>` : ''}
+      <p>You can keep using Tu Casa to find a home.</p>
+      <p>Best regards,<br>Tu Casa</p>
+    `;
+    await this.sendWithRetry({
+      to,
+      from,
+      subject: approved
+        ? 'You are now a TuCasa agent'
+        : 'Your TuCasa agent application',
       html,
     });
   }

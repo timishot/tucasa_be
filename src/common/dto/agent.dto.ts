@@ -145,3 +145,40 @@ export class UpdateAssignmentDto {
   @IsOptional() @IsArray() @IsUUID('all', { each: true })
   propertyIds?: string[];
 }
+
+/** Anyone signing up as an agent during onboarding. */
+export class ApplyAgentDto {
+  @ApiProperty({ enum: AgentKind })
+  @IsEnum(AgentKind)
+  kind: AgentKind;
+
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(32)
+  phoneNumber?: string;
+
+  @ApiPropertyOptional({ example: 'Lekki, Ajah' })
+  @IsOptional() @IsString() @MaxLength(200)
+  areas?: string;
+
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(2000)
+  bio?: string;
+
+  @ApiPropertyOptional({ description: 'Code from TuCasa; skips the approval queue' })
+  @IsOptional() @IsString() @MaxLength(32)
+  code?: string;
+}
+
+export class RejectAgentDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000)
+  reason?: string;
+}
+
+/** Admin: make a one-use code for someone hired as a TuCasa agent. */
+export class CreateAgentCodeDto {
+  @ApiPropertyOptional({ example: 'Ada, Lekki caretaker' })
+  @IsOptional() @IsString() @MaxLength(120)
+  note?: string;
+
+  @ApiPropertyOptional({ example: 14, description: 'Omit for no expiry' })
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 0 }) @Min(1) @Max(90)
+  expiresInDays?: number;
+}

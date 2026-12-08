@@ -21,6 +21,7 @@ import { Management } from '@entities/management/management.entity';
 import { AgentProfile } from '@entities/agent/agent-profile.entity';
 import { AgentAssignment } from '@entities/agent/agent-assignment.entity';
 import { AgentRequest } from '@entities/agent/agent-request.entity';
+import { AgentCode } from '@entities/agent/agent-code.entity';
 
 
 
@@ -46,6 +47,7 @@ import { AgentRequest } from '@entities/agent/agent-request.entity';
       AgentProfile,
       AgentAssignment,
       AgentRequest,
+      AgentCode,
     ]),
   ],
   exports: [TypeOrmModule],

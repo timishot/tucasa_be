@@ -2,6 +2,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -10,13 +11,16 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Roles } from '@thallesp/nestjs-better-auth';
+import { AllowAnonymous, Roles } from '@thallesp/nestjs-better-auth';
 import { Role as ROLE } from '@/common/enums/role.enum';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { Users } from '@/database/entities';
 import {
   AgentListQueryDto,
   AgentRequestListQueryDto,
+  ApplyAgentDto,
+  CreateAgentCodeDto,
+  RejectAgentDto,
   AssignmentListQueryDto,
   AssignRequestDto,
   CreateAgentRequestDto,
@@ -48,6 +52,13 @@ export class AgentsController {
     return this.agents.createTucasaAgent(dto, user.id);
   }
 
+  @Post('apply')
+  @Roles([ROLE.TENANT, ROLE.AGENT])
+  @ApiOperation({ summary: 'Become an agent during onboarding (TuCasa or personal)' })
+  apply(@Body() dto: ApplyAgentDto, @CurrentUser() user: Users) {
+    return this.agents.apply(user, dto);
+  }
+
   @Get('me')
   @Roles([ROLE.AGENT])
   @ApiOperation({ summary: "The signed-in agent's profile and assignments" })
@@ -67,6 +78,51 @@ export class AgentsController {
   @ApiOperation({ summary: 'Update or suspend an agent (Admin only)' })
   update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateAgentDto) {
     return this.agents.updateAgent(id, dto);
+  }
+
+  @Post(':id/approve')
+  @Roles([ROLE.ADMIN])
+  @ApiOperation({ summary: 'Approve a TuCasa agent application (Admin only)' })
+  approve(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
+    return this.agents.approveApplication(id, user.id);
+  }
+
+  @Post(':id/reject')
+  @Roles([ROLE.ADMIN])
+  @ApiOperation({ summary: 'Reject a TuCasa agent application (Admin only)' })
+  reject(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RejectAgentDto,
+    @CurrentUser() user: Users,
+  ) {
+    return this.agents.rejectApplication(id, user.id, dto.reason);
+  }
+}
+
+@ApiTags('Agents')
+@Controller('agent-codes')
+export class AgentCodesController {
+  constructor(private readonly agents: AgentsService) {}
+
+  @Get()
+  @Roles([ROLE.ADMIN])
+  @ApiOperation({ summary: 'TuCasa agent codes (Admin only)' })
+  list() {
+    return this.agents.listCodes();
+  }
+
+  @Post()
+  @Roles([ROLE.ADMIN])
+  @ApiOperation({ summary: 'Make a one-use TuCasa agent code (Admin only)' })
+  create(@Body() dto: CreateAgentCodeDto, @CurrentUser() user: Users) {
+    return this.agents.createCode(user.id, dto);
+  }
+
+  @Delete(':id')
+  @Roles([ROLE.ADMIN])
+  @ApiOperation({ summary: 'Delete an unused code (Admin only)' })
+  remove(@Param('id', ParseUUIDPipe) id: string) {
+    return this.agents.deleteCode(id);
   }
 }
 
@@ -100,7 +156,14 @@ export class AgentAssignmentsController {
   @Roles([ROLE.TENANT, ROLE.AGENT])
   @ApiOperation({ summary: "Invitations waiting for the signed-in person's answer" })
   invites(@CurrentUser() user: Users) {
-    return this.agents.listMyInvites(user.id);
+    return this.agents.listMyInvites(user);
+  }
+
+  @Get('invites/:id/preview')
+  @AllowAnonymous()
+  @ApiOperation({ summary: 'Who sent an invitation, before sign-in' })
+  preview(@Param('id', ParseUUIDPipe) id: string) {
+    return this.agents.previewInvite(id);
   }
 
   @Post('invite')
@@ -132,7 +195,7 @@ export class AgentAssignmentsController {
   @Roles([ROLE.TENANT, ROLE.AGENT])
   @ApiOperation({ summary: 'Decline an agent invitation' })
   decline(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
-    return this.agents.declineInvite(id, user.id);
+    return this.agents.declineInvite(id, user);
   }
 
   @Post(':id/end')

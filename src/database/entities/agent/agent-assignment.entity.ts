@@ -55,14 +55,21 @@ export class AgentAssignment {
   @JoinColumn({ name: 'landlordId' })
   landlord: Landlord;
 
-  @Column({ type: 'uuid' })
-  agentId: string;
+  /** Null while a landlord's invite waits for someone without an account. */
+  @Column({ type: 'uuid', nullable: true })
+  agentId: string | null;
 
   @ManyToOne(() => AgentProfile, (agent) => agent.assignments, {
     onDelete: 'CASCADE',
+    nullable: true,
   })
   @JoinColumn({ name: 'agentId' })
-  agent: AgentProfile;
+  agent: AgentProfile | null;
+
+  /** Email a landlord invited (lower case); matches the invitee's account. */
+  @Index()
+  @Column({ type: 'varchar', nullable: true })
+  inviteEmail: string | null;
 
   /** Properties the agent looks after; null means all of the landlord's. */
   @Column({ type: 'uuid', array: true, nullable: true })
