@@ -82,6 +82,14 @@ export class Landlord {
   @Column({ type: 'varchar', length: 120, nullable: true })
   payoutAccountName: string | null;
 
+  /** Paystack bank code; set once the account has been checked with the bank. */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  payoutBankCode: string | null;
+
+  /** Paystack transfer recipient for this account, made on the first transfer. */
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  payoutRecipientCode: string | null;
+
   @OneToMany(() => Property, (property) => property.landlord)
   properties: Property[];
 

@@ -39,12 +39,30 @@ export class Payout {
   @JoinColumn({ name: 'bookingId' })
   booking: Booking;
 
-  @Column({ type: 'uuid' })
-  landlordId: string;
+  /** Set for a landlord's rent. */
+  @Column({ type: 'uuid', nullable: true })
+  landlordId: string | null;
 
-  @ManyToOne(() => Landlord)
+  @ManyToOne(() => Landlord, { nullable: true })
   @JoinColumn({ name: 'landlordId' })
-  landlord: Landlord;
+  landlord: Landlord | null;
+
+  /** Set for an agent's share. */
+  @Column({ type: 'uuid', nullable: true })
+  agentId: string | null;
+
+  /** The share of a payment (payment_allocations row) this pays out. */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  allocationId: string | null;
+
+  /** 'paystack' = sent by Paystack transfer; 'manual' = sent by an admin and recorded. */
+  @Column({ type: 'varchar', length: 20, default: 'manual' })
+  method: string;
+
+  /** Admin who sent or approved it; null when the daily run sent it. */
+  @Column({ type: 'uuid', nullable: true })
+  requestedBy: string | null;
 
   @Column({ type: 'bigint' })
   amountKobo: number;

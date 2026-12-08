@@ -736,7 +736,13 @@ export class PaymentsService {
   }
 
   private payoutDetailsOf(l: Landlord) {
-    return { bankName: l.payoutBankName, accountNumber: l.payoutAccountNumber, accountName: l.payoutAccountName };
+    return {
+      bankName: l.payoutBankName,
+      bankCode: l.payoutBankCode,
+      accountNumber: l.payoutAccountNumber,
+      accountName: l.payoutAccountName,
+      checked: !!l.payoutBankCode,
+    };
   }
 
   /** Where TuCasa sends the signed-in landlord's rent. */
@@ -744,9 +750,23 @@ export class PaymentsService {
     const repo = this.dataSource.getRepository(Landlord);
     const landlord = await repo.findOne({ where: { userId } });
     if (!landlord) throw new NotFoundException('Landlord profile not found');
-    landlord.payoutBankName = dto.bankName.trim();
-    landlord.payoutAccountNumber = dto.accountNumber;
-    landlord.payoutAccountName = dto.accountName.trim();
+    const checked = dto.bankCode
+      ? await this.paystack
+          .verifyBankAccount(dto.accountNumber, dto.bankCode)
+          .catch((err) => {
+            throw new BadRequestException(
+              `We couldn't check that account with the bank: ${err.message}. Check the number and bank.`,
+            );
+          })
+      : { bankName: dto.bankName!.trim(), bankCode: null, accountNumber: dto.accountNumber, accountName: dto.accountName!.trim() };
+    const changed =
+      landlord.payoutAccountNumber !== checked.accountNumber || landlord.payoutBankCode !== checked.bankCode;
+    landlord.payoutBankName = checked.bankName;
+    landlord.payoutBankCode = checked.bankCode;
+    landlord.payoutAccountNumber = checked.accountNumber;
+    landlord.payoutAccountName = checked.accountName;
+    // A new account needs a new Paystack recipient.
+    if (changed) landlord.payoutRecipientCode = null;
     await repo.save(landlord);
     return this.payoutDetailsOf(landlord);
   }

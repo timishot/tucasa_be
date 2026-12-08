@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { PaymentStatus } from '@entities/payments/payment.entity';
 import { LedgerAccountCode } from '@entities/payments/ledger-entry.entity';
 
@@ -44,4 +44,14 @@ export class RefundPaymentDto {
   @ApiPropertyOptional({ description: 'Transfer reference, for a refund sent outside Paystack' })
   @IsOptional() @IsString() @MaxLength(120)
   reference?: string;
+}
+
+export class PayoutSettingsDto {
+  @ApiPropertyOptional({ description: 'Send ready shares by Paystack transfer every working morning' })
+  @IsOptional() @IsBoolean()
+  autoEnabled?: boolean;
+
+  @ApiPropertyOptional({ description: 'Shares above this (kobo) wait for approval; null for no limit', nullable: true })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0)
+  approvalThresholdKobo?: number | null;
 }

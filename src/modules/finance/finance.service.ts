@@ -36,6 +36,8 @@ import {
   RecordTransferDto,
 } from '@/common/dto/finance.dto';
 import { MailService } from '@/modules/mail/mail.service';
+import { PayoutsService } from '@/modules/payouts/payouts.service';
+import { transferView } from '@/modules/agents/agents.service';
 import { getAllowedOrigins } from '@/config/origins.config';
 import { Role } from '@/common/enums/role.enum';
 
@@ -87,6 +89,7 @@ export class FinanceService {
   constructor(
     private readonly ds: DataSource,
     private readonly mail: MailService,
+    private readonly payouts: PayoutsService,
   ) {}
 
   // ─── Summary ─────────────────────────────────────────────────
@@ -362,6 +365,7 @@ export class FinanceService {
         })
       : [];
 
+    const transfers = await this.payouts.latestByAllocation(rows.map((r) => r.a.id));
     const items = rows.map(({ a, stage, availableAt, toRecover }) => {
       const l = landlords.find((x) => x.id === a.beneficiaryId);
       return {
@@ -380,6 +384,7 @@ export class FinanceService {
         refundedAt: a.refundedAt,
         recoveredAt: a.recoveredAt,
         recoveryReference: a.recoveryReference,
+        transfer: transferView(transfers.get(a.id)),
         booking: a.booking
           ? { id: a.booking.id, bookingReference: a.booking.bookingReference, tenantName: personName(a.booking.user) }
           : null,
@@ -391,8 +396,10 @@ export class FinanceService {
               email: l.user?.email ?? null,
               payoutDetails: {
                 bankName: l.payoutBankName,
+                bankCode: l.payoutBankCode,
                 accountNumber: l.payoutAccountNumber,
                 accountName: l.payoutAccountName,
+                checked: !!l.payoutBankCode,
               },
             }
           : null,
@@ -426,6 +433,9 @@ export class FinanceService {
       });
       if (!a) throw new NotFoundException('Rent share not found');
       if (a.status !== AllocationStatus.HELD) throw new ConflictException('This rent has already been settled');
+      await this.payouts.assertNoTransferInFlight([a.id], em);
+      // Settled by hand: it no longer waits for approval.
+      await em.delete(Payout, { allocationId: a.id, status: PayoutStatus.ELIGIBLE });
       const payment = await em.findOne(Payment, { where: { id: a.paymentId } });
       if (payment?.status !== PaymentStatus.SUCCESS) {
         throw new BadRequestException("This payment didn't go through, so there's no rent to send");
@@ -441,6 +451,9 @@ export class FinanceService {
         em.create(Payout, {
           bookingId: a.bookingId,
           landlordId: a.beneficiaryId!,
+          allocationId: a.id,
+          method: 'manual',
+          requestedBy: adminId,
           amountKobo: a.amountKobo,
           reference: `PO-${randomBytes(5).toString('hex').toUpperCase()}`,
           status: PayoutStatus.SUCCESS,

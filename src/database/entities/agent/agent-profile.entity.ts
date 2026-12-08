@@ -87,6 +87,14 @@ export class AgentProfile {
   @Column({ type: 'varchar', length: 120, nullable: true })
   payoutAccountName: string | null;
 
+  /** Paystack bank code; set once the account has been checked with the bank. */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  payoutBankCode: string | null;
+
+  /** Paystack transfer recipient for this account, made on the first transfer. */
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  payoutRecipientCode: string | null;
+
   /** Admin who approved or rejected a TuCasa application. */
   @Column({ type: 'uuid', nullable: true })
   reviewedById: string | null;

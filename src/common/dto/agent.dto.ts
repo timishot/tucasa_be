@@ -1,19 +1,5 @@
 // common/dto/agent.dto.ts
-import {
-  IsArray,
-  IsBoolean,
-  IsEmail,
-  IsEnum,
-  IsOptional,
-  IsString,
-  IsUUID,
-  Max,
-  Min,
-  IsNumber,
-  MaxLength,
-  Matches,
-  ValidateNested,
-} from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsEnum, IsOptional, IsString, IsUUID, Max, Min, IsNumber, MaxLength, Matches, ValidateNested, ValidateIf } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
@@ -192,15 +178,19 @@ export class AgentBookingsQueryDto {
 
 /** Agent: where TuCasa should send their commission. */
 export class PayoutDetailsDto {
-  @ApiProperty() @IsString() @MaxLength(100)
-  bankName: string;
+  @ApiPropertyOptional({ description: 'Paystack bank code; the account is then checked with the bank' })
+  @IsOptional() @IsString() @MaxLength(20)
+  bankCode?: string;
+
+  @ApiPropertyOptional() @ValidateIf((o) => !o.bankCode) @IsString() @MaxLength(100)
+  bankName?: string;
 
   @ApiProperty({ example: '0123456789' })
   @IsString() @Matches(/^\d{10}$/, { message: 'Account number must be 10 digits' })
   accountNumber: string;
 
-  @ApiProperty() @IsString() @MaxLength(120)
-  accountName: string;
+  @ApiPropertyOptional() @ValidateIf((o) => !o.bankCode) @IsString() @MaxLength(120)
+  accountName?: string;
 }
 
 /** Admin: record that an agent's commission was sent. */

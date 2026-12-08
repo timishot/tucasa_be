@@ -1,4 +1,6 @@
 // modules/agents/agents.service.ts
+import { PaystackService } from '@/modules/providers/paystack/paystack.service';
+import { Payout, PayoutStatus } from '@entities/payments';
 import {
   BadRequestException,
   ConflictException,
@@ -105,6 +107,7 @@ export class AgentsService {
     private readonly allocationRepo: Repository<PaymentAllocation>,
     private readonly dataSource: DataSource,
     private readonly mail: MailService,
+    private readonly paystack: PaystackService,
   ) {}
 
   // ─── Views ─────────────────────────────────────────────────
@@ -1179,8 +1182,10 @@ export class AgentsService {
       items,
       payoutDetails: {
         bankName: agent.payoutBankName,
+        bankCode: agent.payoutBankCode,
         accountNumber: agent.payoutAccountNumber,
         accountName: agent.payoutAccountName,
+        checked: !!agent.payoutBankCode,
       },
     };
   }
@@ -1188,9 +1193,21 @@ export class AgentsService {
   async updateMyPayoutDetails(userId: string, dto: PayoutDetailsDto) {
     const agent = await this.agentRepo.findOne({ where: { userId } });
     if (!agent) throw new NotFoundException('Agent profile not found');
-    agent.payoutBankName = dto.bankName.trim();
-    agent.payoutAccountNumber = dto.accountNumber.trim();
-    agent.payoutAccountName = dto.accountName.trim();
+    const checked = dto.bankCode
+      ? await this.paystack
+          .verifyBankAccount(dto.accountNumber, dto.bankCode)
+          .catch((err) => {
+            throw new BadRequestException(
+              `We couldn't check that account with the bank: ${err.message}. Check the number and bank.`,
+            );
+          })
+      : { bankName: dto.bankName!.trim(), bankCode: null, accountNumber: dto.accountNumber, accountName: dto.accountName!.trim() };
+    const changed = agent.payoutAccountNumber !== checked.accountNumber || agent.payoutBankCode !== checked.bankCode;
+    agent.payoutBankName = checked.bankName;
+    agent.payoutBankCode = checked.bankCode;
+    agent.payoutAccountNumber = checked.accountNumber;
+    agent.payoutAccountName = checked.accountName;
+    if (changed) agent.payoutRecipientCode = null;
     await this.agentRepo.save(agent);
     return this.myEarnings(userId);
   }
@@ -1205,6 +1222,7 @@ export class AgentsService {
       ? await this.agentRepo.find({ where: { id: In(agentIds) }, relations: ['user'] })
       : [];
     const byId = new Map(agents.map((a) => [a.id, a]));
+    const transfers = await this.latestTransfers(rows.map((r) => r.id));
     return rows.map((r) => {
       const agent = r.agentId ? byId.get(r.agentId) : undefined;
       return {
@@ -1216,11 +1234,14 @@ export class AgentsService {
               user: toPublicUser(agent.user),
               payoutDetails: {
                 bankName: agent.payoutBankName,
+                bankCode: agent.payoutBankCode,
                 accountNumber: agent.payoutAccountNumber,
                 accountName: agent.payoutAccountName,
+                checked: !!agent.payoutBankCode,
               },
             }
           : null,
+        transfer: transferView(transfers.get(r.id)),
       };
     });
   }
@@ -1229,6 +1250,18 @@ export class AgentsService {
    * Admin records that TuCasa sent an agent their commission (outside the
    * app, e.g. a bank transfer). Moves it from payable to paid in the ledger.
    */
+  /** Latest Paystack/manual payout attempt per share, for the admin list. */
+  private async latestTransfers(allocationIds: string[]) {
+    const map = new Map<string, Payout>();
+    if (!allocationIds.length) return map;
+    const rows = await this.dataSource.getRepository(Payout).find({
+      where: { allocationId: In(allocationIds) },
+      order: { createdAt: 'DESC' },
+    });
+    for (const p of rows) if (p.allocationId && !map.has(p.allocationId)) map.set(p.allocationId, p);
+    return map;
+  }
+
   async markCommissionPaid(id: string, adminId: string, dto: MarkCommissionPaidDto) {
     await this.dataSource.transaction(async (em) => {
       const a = await em.findOne(PaymentAllocation, {
@@ -1239,6 +1272,11 @@ export class AgentsService {
       if (a.status !== AllocationStatus.HELD) {
         throw new ConflictException('This commission has already been settled');
       }
+      if (await em.exists(Payout, { where: { allocationId: a.id, status: PayoutStatus.PROCESSING } })) {
+        throw new ConflictException('A Paystack transfer for this is on its way. Wait for it to finish.');
+      }
+      // Settled by hand: it no longer waits for approval.
+      await em.delete(Payout, { allocationId: a.id, status: PayoutStatus.ELIGIBLE });
       const payment = await em.findOne(Payment, { where: { id: a.paymentId } });
       const { stage, availableAt } = shareStage(a, payment?.paidAt);
       if (stage === 'pending') {
@@ -1548,4 +1586,17 @@ export class AgentsService {
       this.logger.warn(`notifyCommissionReversed failed: ${(err as Error).message}`);
     }
   }
+}
+
+/** How the admin lists show a share's latest payout attempt. */
+export function transferView(p?: Payout | null) {
+  if (!p) return null;
+  return {
+    status: p.status,
+    method: p.method,
+    reference: p.reference,
+    failureReason: p.failureReason ?? null,
+    createdAt: p.createdAt,
+    processedAt: p.processedAt ?? null,
+  };
 }

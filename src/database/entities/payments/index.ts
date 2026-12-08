@@ -12,6 +12,7 @@ export {
 } from './payment-event.entity';
 export { Refund, RefundStatus } from './refund.entity';
 export { Payout, PayoutStatus } from './payout.entity';
+export { PayoutSettings } from './payout-settings.entity';
 export {
   LedgerEntry,
   LedgerEntryType,

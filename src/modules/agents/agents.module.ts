@@ -5,6 +5,7 @@ import { Booking } from '@entities/booking/booking.entity';
 import { PaymentAllocation } from '@entities/payments';
 import { DatabaseModule } from '@/database/database.module';
 import { MailModule } from '@/modules/mail/mail.module';
+import { PaystackModule } from '@/modules/providers/paystack/paystack.module';
 import {
   AgentAssignmentsController,
   AgentCodesController,
@@ -15,7 +16,7 @@ import {
 import { AgentsService } from './agents.service';
 
 @Module({
-  imports: [DatabaseModule, MailModule, TypeOrmModule.forFeature([Booking, PaymentAllocation])],
+  imports: [DatabaseModule, MailModule, PaystackModule, TypeOrmModule.forFeature([Booking, PaymentAllocation])],
   controllers: [
     AgentsController,
     AgentAssignmentsController,

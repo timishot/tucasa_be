@@ -185,6 +185,7 @@
 // }
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PAYSTACK_CLIENT } from './paystack.provider';
 
 export interface PaystackInitResponse {
@@ -208,7 +209,10 @@ export interface PaystackVerifyResponse {
 export class PaystackService {
   private readonly logger = new Logger(PaystackService.name);
 
-  constructor(@Inject(PAYSTACK_CLIENT) private readonly client: any) {}
+  constructor(
+    @Inject(PAYSTACK_CLIENT) private readonly client: any,
+    private readonly config: ConfigService,
+  ) {}
 
   async initialize(params: {
     email: string;
@@ -331,5 +335,128 @@ export class PaystackService {
       throw err;
     }
   }
+
+  // ─── Transfers (paying landlords and agents) ───────────────────
+  // The SDK's transfer typings are incomplete, so these call the REST API.
+
+  private bankCache: { at: number; banks: PaystackBank[] } | null = null;
+
+  private async api<T = any>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    const base = this.config.get<string>('PAYSTACK_BASE_URL') ?? 'https://api.paystack.co';
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.config.get<string>('PAYSTACK_SECRET_KEY')}`,
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = (await res.json().catch(() => null)) as { status?: boolean; message?: string; data?: T } | null;
+    if (!res.ok || !json?.status) {
+      throw new PaystackApiError(json?.message ?? `Paystack answered ${res.status}`, res.status);
+    }
+    return json.data as T;
+  }
+
+  /** Nigerian banks Paystack can send money to; cached for 12 hours. */
+  async listBanks(): Promise<PaystackBank[]> {
+    if (this.bankCache && Date.now() - this.bankCache.at < 12 * 3600_000) return this.bankCache.banks;
+    const banks: PaystackBank[] = [];
+    let cursor: string | null = null;
+    do {
+      const qs = new URLSearchParams({ country: 'nigeria', currency: 'NGN', use_cursor: 'true', perPage: '100' });
+      if (cursor) qs.set('next', cursor);
+      const base = this.config.get<string>('PAYSTACK_BASE_URL') ?? 'https://api.paystack.co';
+      const res = await fetch(`${base}/bank?${qs}`, {
+        headers: { Authorization: `Bearer ${this.config.get<string>('PAYSTACK_SECRET_KEY')}` },
+      });
+      const json: any = await res.json();
+      if (!res.ok || !json?.status) throw new PaystackApiError(json?.message ?? 'Could not load banks', res.status);
+      for (const b of json.data ?? []) {
+        if (b.active !== false && b.is_deleted !== true && b.type === 'nuban') {
+          banks.push({ name: b.name, code: b.code });
+        }
+      }
+      cursor = json.meta?.next ?? null;
+    } while (cursor);
+    const unique = [...new Map(banks.map((b) => [b.code, b])).values()].sort((a, b) => a.name.localeCompare(b.name));
+    this.bankCache = { at: Date.now(), banks: unique };
+    return unique;
+  }
+
+  /** The name on a bank account, as the bank has it. */
+  async resolveAccount(accountNumber: string, bankCode: string): Promise<{ accountName: string }> {
+    const qs = new URLSearchParams({ account_number: accountNumber, bank_code: bankCode });
+    const data = await this.api<{ account_name: string }>('GET', `/bank/resolve?${qs}`);
+    return { accountName: data.account_name };
+  }
+
+  /** Check a bank account with the bank and return the details to save. */
+  async verifyBankAccount(accountNumber: string, bankCode: string) {
+    const bank = (await this.listBanks()).find((b) => b.code === bankCode);
+    if (!bank) throw new PaystackApiError('Pick your bank from the list', 400);
+    const { accountName } = await this.resolveAccount(accountNumber, bankCode);
+    return { bankName: bank.name, bankCode, accountNumber, accountName };
+  }
+
+  /** Register a bank account as someone TuCasa can send money to. */
+  async createRecipient(p: { name: string; accountNumber: string; bankCode: string }): Promise<string> {
+    const data = await this.api<{ recipient_code: string }>('POST', '/transferrecipient', {
+      type: 'nuban',
+      name: p.name,
+      account_number: p.accountNumber,
+      bank_code: p.bankCode,
+      currency: 'NGN',
+    });
+    return data.recipient_code;
+  }
+
+  /** Send money from the TuCasa Paystack balance. */
+  async initiateTransfer(p: {
+    amountKobo: number;
+    recipientCode: string;
+    reference: string;
+    reason: string;
+  }): Promise<{ transferCode: string; status: PaystackTransferStatus }> {
+    const data = await this.api<{ transfer_code: string; status: PaystackTransferStatus }>('POST', '/transfer', {
+      source: 'balance',
+      amount: p.amountKobo,
+      recipient: p.recipientCode,
+      reference: p.reference,
+      reason: p.reason.slice(0, 100),
+      currency: 'NGN',
+    });
+    return { transferCode: data.transfer_code, status: data.status };
+  }
+
+  /** Where a transfer stands; null if Paystack has no transfer with that reference. */
+  async verifyTransfer(reference: string): Promise<{ status: PaystackTransferStatus; transferCode: string; reason?: string } | null> {
+    try {
+      const data = await this.api<{ status: PaystackTransferStatus; transfer_code: string; reason?: string; failures?: any }>(
+        'GET',
+        `/transfer/verify/${encodeURIComponent(reference)}`,
+      );
+      return { status: data.status, transferCode: data.transfer_code, reason: data.failures?.message ?? undefined };
+    } catch (err) {
+      if (err instanceof PaystackApiError && (err.httpStatus === 404 || err.httpStatus === 400)) return null;
+      throw err;
+    }
+  }
 }
 
+export interface PaystackBank {
+  name: string;
+  code: string;
+}
+
+export type PaystackTransferStatus = 'pending' | 'success' | 'failed' | 'reversed' | 'otp' | 'received' | 'abandoned' | 'blocked' | 'rejected';
+
+/** Paystack answered and said no (as opposed to the network failing). */
+export class PaystackApiError extends Error {
+  constructor(
+    message: string,
+    readonly httpStatus: number,
+  ) {
+    super(message);
+  }
+}

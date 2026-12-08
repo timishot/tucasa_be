@@ -13,6 +13,7 @@ import {
   LedgerEntry,
   LedgerEntryType,
   Payment,
+  PaymentAllocation,
   PaymentStatus,
   Refund,
   RefundStatus,
@@ -21,6 +22,7 @@ import { Booking, BookingStatus } from '@entities/booking/booking.entity';
 import { Property, PropertyStatus } from '@entities/property/property.entity';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { PaymentsService } from '@/modules/payments/payments.service';
+import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { RefundPaymentDto } from '@/common/dto/finance.dto';
 
 /** Refunds still on their way, or already back with the tenant. */
@@ -38,6 +40,7 @@ export class RefundsService {
     private readonly dataSource: DataSource,
     private readonly paystack: PaystackService,
     private readonly payments: PaymentsService,
+    private readonly payouts: PayoutsService,
   ) {}
 
   /** Payments that lost the race for a property and must go back to the tenant. */
@@ -79,6 +82,11 @@ export class RefundsService {
         "This payment has no Paystack transaction to refund. Send it by bank transfer and record it as a manual refund.",
       );
     }
+
+    const shareIds = (
+      await this.dataSource.getRepository(PaymentAllocation).find({ where: { paymentId }, select: ['id'] })
+    ).map((a) => a.id);
+    await this.payouts.assertNoTransferInFlight(shareIds);
 
     const wasWinner = payment.status === PaymentStatus.SUCCESS;
     let paystackRefundId: string | null = null;

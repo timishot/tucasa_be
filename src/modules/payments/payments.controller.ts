@@ -1,3 +1,4 @@
+import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { PayoutDetailsDto } from '@/common/dto/agent.dto';
 import {
   BadRequestException,
@@ -23,7 +24,10 @@ import { PaymentEventSource } from '@entities/payments';
 @ApiTags('Payments')
 @Controller('payments')
 export class PaymentsController {
-  constructor(private readonly paymentsService: PaymentsService) {}
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    private readonly paystack: PaystackService,
+  ) {}
 
   @Post('initialize')
   @Roles([ROLE.TENANT])
@@ -44,6 +48,27 @@ export class PaymentsController {
   })
   async landlordEarnings(@CurrentUser() user: Users) {
     return this.paymentsService.landlordEarnings(user.id);
+  }
+
+  @Get('banks')
+  @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN, ROLE.TENANT])
+  @ApiOperation({ summary: 'Banks TuCasa can send money to' })
+  async banks() {
+    return this.paystack.listBanks().catch((err) => {
+      throw new BadRequestException(`Couldn't load the list of banks: ${err.message}`);
+    });
+  }
+
+  @Get('resolve-account')
+  @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
+  @ApiOperation({ summary: 'The name on a bank account, checked with the bank' })
+  async resolveAccount(@Query('accountNumber') accountNumber: string, @Query('bankCode') bankCode: string) {
+    if (!/^\d{10}$/.test(accountNumber ?? '') || !bankCode) {
+      throw new BadRequestException('Give a 10-digit account number and a bank');
+    }
+    return this.paystack.verifyBankAccount(accountNumber, bankCode).catch((err) => {
+      throw new BadRequestException(`We couldn't find that account: ${err.message}`);
+    });
   }
 
   @Put('landlord/payout-details')

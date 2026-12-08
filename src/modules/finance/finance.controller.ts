@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '@thallesp/nestjs-better-auth';
 import { Role as ROLE } from '@/common/enums/role.enum';
@@ -8,9 +8,11 @@ import {
   AdminLedgerQueryDto,
   AdminPaymentsQueryDto,
   AdminPayoutsQueryDto,
+  PayoutSettingsDto,
   RecordTransferDto,
   RefundPaymentDto,
 } from '@/common/dto/finance.dto';
+import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { FinanceService } from './finance.service';
 
@@ -21,6 +23,7 @@ export class FinanceController {
   constructor(
     private readonly finance: FinanceService,
     private readonly refunds: RefundsService,
+    private readonly payoutsService: PayoutsService,
   ) {}
 
   @Get('summary')
@@ -81,6 +84,34 @@ export class FinanceController {
     @CurrentUser() user: Users,
   ) {
     return this.finance.markRecovered(id, user.id, dto);
+  }
+
+  @Get('payout-settings')
+  @ApiOperation({ summary: 'Automatic payout settings and the last run' })
+  payoutSettings() {
+    return this.payoutsService.settings();
+  }
+
+  @Put('payout-settings')
+  @ApiOperation({ summary: 'Switch automatic payouts on/off and set the approval limit' })
+  updatePayoutSettings(@Body() dto: PayoutSettingsDto, @CurrentUser() user: Users) {
+    return this.payoutsService.updateSettings(user.id, {
+      autoEnabled: dto.autoEnabled,
+      approvalThresholdKobo:
+        dto.approvalThresholdKobo === undefined ? undefined : (dto.approvalThresholdKobo ?? null),
+    });
+  }
+
+  @Post('payouts/run')
+  @ApiOperation({ summary: 'Send every ready landlord and agent share by Paystack now' })
+  runPayouts(@CurrentUser() user: Users) {
+    return this.payoutsService.runNow(user.id);
+  }
+
+  @Post('shares/:id/send')
+  @ApiOperation({ summary: 'Send one landlord or agent share by Paystack transfer (send, approve or retry)' })
+  sendShare(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
+    return this.payoutsService.send(id, user.id);
   }
 
   @Get('ledger')

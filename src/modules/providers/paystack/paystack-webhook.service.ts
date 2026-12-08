@@ -1,3 +1,4 @@
+import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -25,6 +26,7 @@ export class PaystackWebhookService {
     private readonly paymentRepo: Repository<Payment>,
     private readonly paymentsService: PaymentsService,
     private readonly refunds: RefundsService,
+    private readonly payouts: PayoutsService,
     private readonly config: ConfigService,
   ) {}
 
@@ -168,6 +170,12 @@ export class PaystackWebhookService {
           }
           break;
         }
+
+        case 'transfer.success':
+        case 'transfer.failed':
+        case 'transfer.reversed':
+          await this.payouts.handleTransferEvent(eventType, payload.data);
+          break;
 
         default:
           this.logger.log(`Webhook event ${eventType} not handled yet`);
