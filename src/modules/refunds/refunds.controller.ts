@@ -1,4 +1,6 @@
 import { Controller, Get, Param, Post } from '@nestjs/common';
+import { CurrentUser } from '@/common/decorators/current-user.decorator';
+import { Users } from '@database/entities';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { Roles } from '@thallesp/nestjs-better-auth';
 import { Role as ROLE } from '@/common/enums/role.enum';
@@ -19,7 +21,7 @@ export class RefundsController {
   @Post(':paymentId/refund')
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Refund a lost-race payment via Paystack' })
-  async refund(@Param('paymentId') paymentId: string) {
-    return this.refundsService.refundLostRacePayment(paymentId);
+  async refund(@Param('paymentId') paymentId: string, @CurrentUser() user: Users) {
+    return this.refundsService.refundLostRacePayment(paymentId, user.id);
   }
 }

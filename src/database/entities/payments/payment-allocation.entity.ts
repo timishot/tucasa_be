@@ -106,6 +106,13 @@ export class PaymentAllocation {
   @Column({ type: 'timestamp', nullable: true })
   refundedAt: Date | null;
 
+  /** A share refunded after it was paid out, once the money came back. */
+  @Column({ type: 'timestamp', nullable: true })
+  recoveredAt: Date | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  recoveryReference: string | null;
+
   /**
    * When this share is approved for payout: the tenant's payment time plus
    * two working days. Until then landlords and agents see it as pending.

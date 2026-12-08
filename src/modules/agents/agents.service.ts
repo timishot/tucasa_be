@@ -1125,7 +1125,7 @@ export class AgentsService {
       refundedAt: a.refundedAt,
       ...shareStage(a, a.payment?.paidAt),
       /** Refunded after TuCasa had already paid the agent: to win back. */
-      toRecover: !!a.refundedAt && !!a.releasedAt,
+      toRecover: !!a.refundedAt && !!a.releasedAt && !a.recoveredAt,
       paidByTenantAt: a.payment?.paidAt ?? null,
       currency: a.payment?.currency ?? 'NGN',
       agentAssignmentId: a.agentAssignmentId,

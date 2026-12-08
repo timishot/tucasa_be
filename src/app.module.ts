@@ -34,6 +34,7 @@ import { Twilio } from 'twilio';
 import { TwilioModule } from './modules/twilio/twilio.module';
 import { TwilioService } from './modules/twilio/twilio.service';
 import { PaymentsModule } from '@/modules/payments/payments.module';
+import { FinanceModule } from '@/modules/finance/finance.module';
 import { ScheduleModule } from '@nestjs/schedule';
 
 
@@ -81,6 +82,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     TwilioModule,
     WishlistModule,
     PaymentsModule,
+    FinanceModule,
   ],
   controllers: [],
   providers: [],

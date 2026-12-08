@@ -1,9 +1,11 @@
+import { PayoutDetailsDto } from '@/common/dto/agent.dto';
 import {
   BadRequestException,
   Body,
   Controller,
   Get,
   Post,
+  Put,
   Query,
   HttpCode,
   HttpStatus,
@@ -42,6 +44,13 @@ export class PaymentsController {
   })
   async landlordEarnings(@CurrentUser() user: Users) {
     return this.paymentsService.landlordEarnings(user.id);
+  }
+
+  @Put('landlord/payout-details')
+  @Roles([ROLE.LANDLORD])
+  @ApiOperation({ summary: 'Set the bank account TuCasa sends the landlord\'s rent to' })
+  async landlordPayoutDetails(@CurrentUser() user: Users, @Body() dto: PayoutDetailsDto) {
+    return this.paymentsService.updateLandlordPayoutDetails(user.id, dto);
   }
 
   @Get('verify')

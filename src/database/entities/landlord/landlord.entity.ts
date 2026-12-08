@@ -72,6 +72,16 @@ export class Landlord {
   @Column({ type: 'uuid', nullable: true })
   verifiedBy: string;
 
+  /** Where TuCasa sends this landlord's rent. */
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  payoutBankName: string | null;
+
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  payoutAccountNumber: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  payoutAccountName: string | null;
+
   @OneToMany(() => Property, (property) => property.landlord)
   properties: Property[];
 

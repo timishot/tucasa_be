@@ -1,0 +1,621 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { DataSource, In } from 'typeorm';
+import { randomBytes } from 'crypto';
+import {
+  AllocationStatus,
+  AllocationType,
+  LedgerAccountCode,
+  LedgerEntry,
+  LedgerEntryType,
+  Payment,
+  PaymentAllocation,
+  PaymentEvent,
+  PaymentStatus,
+  Payout,
+  PayoutStatus,
+  Refund,
+  RefundStatus,
+} from '@entities/payments';
+import { Booking } from '@entities/booking/booking.entity';
+import { Landlord } from '@entities/landlord/landlord.entity';
+import { Property } from '@entities/property/property.entity';
+import { AgentProfile } from '@entities/agent/agent-profile.entity';
+import { Users } from '@database/entities';
+import { shareStage } from '@/common/utils/working-days';
+import {
+  AdminLedgerQueryDto,
+  AdminPaymentsQueryDto,
+  AdminPayoutsQueryDto,
+  RecordTransferDto,
+} from '@/common/dto/finance.dto';
+import { MailService } from '@/modules/mail/mail.service';
+import { getAllowedOrigins } from '@/config/origins.config';
+import { Role } from '@/common/enums/role.enum';
+
+type Person = Pick<Users, 'firstName' | 'lastName' | 'name' | 'email'> | null | undefined;
+
+const personName = (u: Person) =>
+  ([u?.firstName, u?.lastName].filter(Boolean).join(' ') || u?.name || '').trim() || null;
+
+const propertyLabel = (p?: Property | null) =>
+  p ? p.address || [p.street, p.lga, p.state].filter(Boolean).join(', ') || 'Property' : null;
+
+/** What each ledger account means, for the admin ledger page. */
+export const ACCOUNT_INFO: Record<LedgerAccountCode, { label: string; kind: 'asset' | 'liability' | 'revenue' | 'expense' | 'settled' }> = {
+  PAYSTACK_CLEARING: { label: 'Money held with Paystack', kind: 'asset' },
+  LANDLORD_PAYABLE: { label: 'Rent owed to landlords', kind: 'liability' },
+  AGREEMENT_FEE_PAYABLE: { label: 'Agreement fees owed', kind: 'liability' },
+  CAUTION_DEPOSIT_LIABILITY: { label: 'Caution deposits held', kind: 'liability' },
+  TU_CASA_COMMISSION_REVENUE: { label: "TuCasa's 10% commission", kind: 'revenue' },
+  REFUND_PAYABLE: { label: 'Refunds owed to tenants', kind: 'liability' },
+  PAYSTACK_FEES_EXPENSE: { label: 'Paystack fees', kind: 'expense' },
+  LANDLORD_PAYOUT_PAID: { label: 'Rent paid out to landlords', kind: 'settled' },
+  AGENT_COMMISSION_PAYABLE: { label: 'Agent shares owed', kind: 'liability' },
+  AGENT_PAYOUT_PAID: { label: 'Agent shares paid out', kind: 'settled' },
+  AGENT_COMMISSION_RECOVERABLE: { label: 'Agent shares to recover', kind: 'asset' },
+  LANDLORD_PAYOUT_RECOVERABLE: { label: 'Landlord rent to recover', kind: 'asset' },
+};
+
+/** Debit-normal accounts grow with debits; the rest grow with credits. */
+const DEBIT_NORMAL = new Set(['asset', 'expense']);
+
+const TENANT_LINE: Record<AllocationType, string> = {
+  RENT: 'Rent',
+  AGENT_COMMISSION: 'Rent',
+  COMMISSION: 'TuCasa service fee',
+  AGREEMENT_FEE: 'Agreement fee',
+  CAUTION_FEE: 'Caution deposit (refundable)',
+};
+
+const LIVE_REFUND = [RefundStatus.PROCESSING, RefundStatus.SUCCESS];
+
+/**
+ * The admin's view of TuCasa's money: payments in, how each one was split,
+ * rent owed to landlords and when it was sent, refunds and the ledger.
+ */
+@Injectable()
+export class FinanceService {
+  private readonly logger = new Logger(FinanceService.name);
+
+  constructor(
+    private readonly ds: DataSource,
+    private readonly mail: MailService,
+  ) {}
+
+  // ─── Summary ─────────────────────────────────────────────────
+
+  async summary() {
+    const byStatus = await this.ds
+      .getRepository(Payment)
+      .createQueryBuilder('p')
+      .select('p.status', 'status')
+      .addSelect('COUNT(*)', 'count')
+      .addSelect('COALESCE(SUM(p.amountKobo), 0)', 'amount')
+      .groupBy('p.status')
+      .getRawMany<{ status: PaymentStatus; count: string; amount: string }>();
+    const status = (s: PaymentStatus) => byStatus.find((r) => r.status === s);
+
+    const balances = await this.balances();
+    const balance = (code: LedgerAccountCode) => balances.find((b) => b.account === code)?.balanceKobo ?? 0;
+
+    const shares = await this.earnedShares([AllocationType.RENT, AllocationType.AGENT_COMMISSION]);
+    const sum = (type: AllocationType, pick: (r: ShareRow) => boolean) =>
+      shares.filter((r) => r.a.type === type && pick(r)).reduce((t, r) => t + Number(r.a.amountKobo), 0);
+
+    const refunded = await this.ds
+      .getRepository(Refund)
+      .createQueryBuilder('r')
+      .select('COALESCE(SUM(r.amountKobo), 0)', 'amount')
+      .addSelect('COUNT(*)', 'count')
+      .where('r.status IN (:...s)', { s: LIVE_REFUND })
+      .getRawOne<{ amount: string; count: string }>();
+
+    return {
+      collectedKobo: Number(status(PaymentStatus.SUCCESS)?.amount ?? 0),
+      paidCount: Number(status(PaymentStatus.SUCCESS)?.count ?? 0),
+      commissionKobo: balance(LedgerAccountCode.TU_CASA_COMMISSION_REVENUE),
+      landlord: {
+        pendingKobo: sum(AllocationType.RENT, (r) => r.stage === 'pending'),
+        availableKobo: sum(AllocationType.RENT, (r) => r.stage === 'available'),
+        paidKobo: sum(AllocationType.RENT, (r) => r.stage === 'paid'),
+        toRecoverKobo: sum(AllocationType.RENT, (r) => r.toRecover),
+      },
+      agent: {
+        pendingKobo: sum(AllocationType.AGENT_COMMISSION, (r) => r.stage === 'pending'),
+        availableKobo: sum(AllocationType.AGENT_COMMISSION, (r) => r.stage === 'available'),
+        paidKobo: sum(AllocationType.AGENT_COMMISSION, (r) => r.stage === 'paid'),
+        toRecoverKobo: sum(AllocationType.AGENT_COMMISSION, (r) => r.toRecover),
+      },
+      refunds: {
+        dueCount: Number(status(PaymentStatus.REQUIRES_REVIEW)?.count ?? 0),
+        dueKobo: Number(status(PaymentStatus.REQUIRES_REVIEW)?.amount ?? 0),
+        refundedCount: Number(refunded?.count ?? 0),
+        refundedKobo: Number(refunded?.amount ?? 0),
+      },
+      counts: Object.fromEntries(byStatus.map((r) => [r.status, Number(r.count)])),
+    };
+  }
+
+  // ─── Payments ────────────────────────────────────────────────
+
+  private paymentQuery() {
+    return this.ds
+      .getRepository(Payment)
+      .createQueryBuilder('p')
+      .leftJoinAndSelect('p.tenant', 'tenant')
+      .leftJoinAndSelect('p.booking', 'booking')
+      .leftJoinAndSelect('booking.property', 'property')
+      .leftJoinAndSelect('property.landlord', 'landlord')
+      .leftJoinAndSelect('landlord.user', 'landlordUser');
+  }
+
+  private paymentRow(p: Payment) {
+    return {
+      id: p.id,
+      reference: p.reference,
+      gatewayReference: p.paystackReference ?? null,
+      amountKobo: Number(p.amountKobo),
+      currency: p.currency,
+      status: p.status,
+      channel: p.channel,
+      paidAt: p.paidAt,
+      createdAt: p.createdAt,
+      failureReason: p.failureReason ?? null,
+      tenant: p.tenant ? { id: p.tenant.id, name: personName(p.tenant), email: p.tenant.email } : null,
+      booking: p.booking
+        ? { id: p.booking.id, bookingReference: p.booking.bookingReference, status: p.booking.status }
+        : null,
+      property: p.booking?.property
+        ? { id: p.booking.property.id, label: propertyLabel(p.booking.property) }
+        : null,
+      landlord: p.booking?.property?.landlord
+        ? { id: p.booking.property.landlord.id, name: personName(p.booking.property.landlord.user) }
+        : null,
+    };
+  }
+
+  async listPayments(q: AdminPaymentsQueryDto) {
+    const page = q.page ?? 1;
+    const limit = q.limit ?? 20;
+    const qb = this.paymentQuery()
+      .orderBy('p.paidAt', 'DESC', 'NULLS LAST')
+      .addOrderBy('p.createdAt', 'DESC');
+    if (q.status) qb.andWhere('p.status = :status', { status: q.status });
+    const search = q.search?.trim();
+    if (search) {
+      qb.andWhere(
+        `(p.reference ILIKE :s OR p.paystackReference ILIKE :s OR booking.bookingReference ILIKE :s
+          OR tenant.email ILIKE :s OR CONCAT_WS(' ', tenant.firstName, tenant.lastName) ILIKE :s)`,
+        { s: `%${search}%` },
+      );
+    }
+    const [rows, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
+    return { items: rows.map((p) => this.paymentRow(p)), total, page, limit };
+  }
+
+  async paymentDetail(id: string) {
+    const payment = await this.paymentQuery().where('p.id = :id', { id }).getOne();
+    if (!payment) throw new NotFoundException('Payment not found');
+
+    const [allocations, ledger, events, refunds] = await Promise.all([
+      this.ds.getRepository(PaymentAllocation).find({ where: { paymentId: id }, order: { createdAt: 'ASC' } }),
+      this.ds.getRepository(LedgerEntry).find({ where: { paymentId: id }, order: { createdAt: 'ASC' } }),
+      this.ds.getRepository(PaymentEvent).find({ where: { paymentId: id }, order: { createdAt: 'ASC' } }),
+      this.ds.getRepository(Refund).find({ where: { paymentId: id }, order: { createdAt: 'DESC' } }),
+    ]);
+
+    const agentIds = allocations.map((a) => a.agentId).filter(Boolean) as string[];
+    const agents = agentIds.length
+      ? await this.ds.getRepository(AgentProfile).find({ where: { id: In(agentIds) }, relations: ['user'] })
+      : [];
+    const landlordName = personName(payment.booking?.property?.landlord?.user);
+
+    const liveRefund = refunds.find((r) => LIVE_REFUND.includes(r.status));
+    return {
+      ...this.paymentRow(payment),
+      feesKobo: typeof payment.gatewayResponse?.fees === 'number' ? payment.gatewayResponse.fees : null,
+      canRefund:
+        [PaymentStatus.SUCCESS, PaymentStatus.REQUIRES_REVIEW].includes(payment.status) && !liveRefund,
+      canRefundByPaystack: !!payment.paystackReference,
+      allocations: allocations.map((a) => {
+        const { stage, availableAt } = shareStage(a, payment.paidAt);
+        const agent = agents.find((g) => g.id === a.agentId);
+        return {
+          id: a.id,
+          type: a.type,
+          status: a.status,
+          amountKobo: Number(a.amountKobo),
+          stage,
+          availableAt,
+          releasedAt: a.releasedAt,
+          releaseReference: a.releaseReference,
+          refundedAt: a.refundedAt,
+          recoveredAt: a.recoveredAt,
+          beneficiary:
+            a.type === AllocationType.RENT
+              ? landlordName ?? 'Landlord'
+              : a.type === AllocationType.AGENT_COMMISSION
+                ? personName(agent?.user) ?? 'Agent'
+                : 'TuCasa',
+        };
+      }),
+      ledger: ledger.map((l) => this.ledgerRow(l)),
+      events: events.map((e) => ({
+        id: e.id,
+        type: e.eventType,
+        source: e.source,
+        status: e.processingStatus,
+        createdAt: e.createdAt,
+      })),
+      refunds: refunds.map((r) => ({
+        id: r.id,
+        reference: r.reference,
+        method: (r.gatewayResponse?.method as string) ?? 'paystack',
+        gatewayReference: r.paystackRefundReference,
+        amountKobo: Number(r.amountKobo),
+        reason: r.reason,
+        status: r.status,
+        failureReason: r.failureReason,
+        createdAt: r.createdAt,
+        processedAt: r.processedAt,
+      })),
+    };
+  }
+
+  /** The invoice for the payment that settled a booking. */
+  async invoiceForBooking(bookingId: string, user: Users) {
+    const payment = await this.ds.getRepository(Payment).findOne({
+      where: { bookingId, status: In([PaymentStatus.SUCCESS, PaymentStatus.REVERSED, PaymentStatus.REQUIRES_REVIEW]) },
+      order: { paidAt: 'DESC' },
+    });
+    if (!payment) throw new NotFoundException('This booking has not been paid for');
+    return this.invoice(payment.id, user);
+  }
+
+  /** A receipt for a payment: the admin, or the tenant who paid. */
+  async invoice(id: string, user: Users) {
+    const payment = await this.paymentQuery().where('p.id = :id', { id }).getOne();
+    if (!payment) throw new NotFoundException('Payment not found');
+    if (user.role !== Role.ADMIN && payment.tenantId !== user.id) {
+      throw new ForbiddenException('This is not your payment');
+    }
+    if (![PaymentStatus.SUCCESS, PaymentStatus.REVERSED, PaymentStatus.REQUIRES_REVIEW].includes(payment.status)) {
+      throw new BadRequestException('There is no invoice for an unpaid payment');
+    }
+    const allocations = await this.ds.getRepository(PaymentAllocation).find({ where: { paymentId: id } });
+    const lines = new Map<string, number>();
+    for (const a of allocations) {
+      const label = TENANT_LINE[a.type];
+      lines.set(label, (lines.get(label) ?? 0) + Number(a.amountKobo));
+    }
+    const refund = await this.ds.getRepository(Refund).findOne({
+      where: { paymentId: id, status: In(LIVE_REFUND) },
+      order: { createdAt: 'DESC' },
+    });
+    const property = payment.booking?.property;
+    return {
+      number: `INV-${payment.reference}`,
+      issuedAt: payment.paidAt ?? payment.createdAt,
+      status: refund ? 'refunded' : payment.status === PaymentStatus.SUCCESS ? 'paid' : 'under review',
+      currency: payment.currency,
+      totalKobo: Number(payment.amountKobo),
+      paymentReference: payment.reference,
+      gatewayReference: payment.paystackReference ?? null,
+      channel: payment.channel,
+      billedTo: { name: personName(payment.tenant), email: payment.tenant?.email ?? null },
+      booking: payment.booking
+        ? {
+            bookingReference: payment.booking.bookingReference,
+            moveInDate: payment.booking.moveInDate ?? null,
+          }
+        : null,
+      property: property
+        ? { label: propertyLabel(property), periodMonths: property.period, landlord: personName(property.landlord?.user) }
+        : null,
+      lines: [...lines.entries()].map(([label, amountKobo]) => ({ label, amountKobo })),
+      refund: refund
+        ? { reference: refund.reference, amountKobo: Number(refund.amountKobo), at: refund.processedAt ?? refund.createdAt }
+        : null,
+    };
+  }
+
+  // ─── Landlord payouts ────────────────────────────────────────
+
+  /** Rent and agent shares from payments that went through (or were refunded after). */
+  private async earnedShares(types: AllocationType[], landlordId?: string) {
+    const qb = this.ds
+      .getRepository(PaymentAllocation)
+      .createQueryBuilder('a')
+      .innerJoinAndSelect('a.payment', 'payment', '(payment.status = :paid OR a.refundedAt IS NOT NULL)', {
+        paid: PaymentStatus.SUCCESS,
+      })
+      .leftJoinAndSelect('a.booking', 'booking')
+      .leftJoinAndSelect('booking.user', 'tenant')
+      .leftJoinAndSelect('booking.property', 'property')
+      .where('a.type IN (:...types)', { types })
+      .orderBy('payment.paidAt', 'DESC');
+    if (landlordId) qb.andWhere('a.beneficiaryId = :landlordId', { landlordId });
+    const rows = await qb.getMany();
+    return rows.map((a) => {
+      const { stage, availableAt } = shareStage(a, a.payment?.paidAt);
+      return { a, stage, availableAt, toRecover: !!a.refundedAt && !!a.releasedAt && !a.recoveredAt };
+    });
+  }
+
+  async listPayouts(q: AdminPayoutsQueryDto) {
+    const rows = await this.earnedShares([AllocationType.RENT], q.landlordId);
+    const landlordIds = [...new Set(rows.map((r) => r.a.beneficiaryId).filter(Boolean))] as string[];
+    const landlords = landlordIds.length
+      ? await this.ds.getRepository(Landlord).find({ where: { id: In(landlordIds) }, relations: ['user'] })
+      : [];
+    const paymentIds = rows.map((r) => r.a.paymentId);
+    const agentShares = paymentIds.length
+      ? await this.ds.getRepository(PaymentAllocation).find({
+          where: { paymentId: In(paymentIds), type: AllocationType.AGENT_COMMISSION },
+        })
+      : [];
+
+    const items = rows.map(({ a, stage, availableAt, toRecover }) => {
+      const l = landlords.find((x) => x.id === a.beneficiaryId);
+      return {
+        id: a.id,
+        paymentId: a.paymentId,
+        amountKobo: Number(a.amountKobo),
+        agentShareKobo: Number(agentShares.find((s) => s.paymentId === a.paymentId)?.amountKobo ?? 0),
+        currency: a.payment?.currency ?? 'NGN',
+        status: a.status,
+        stage,
+        toRecover,
+        availableAt,
+        paidByTenantAt: a.payment?.paidAt ?? null,
+        releasedAt: a.releasedAt,
+        releaseReference: a.releaseReference,
+        refundedAt: a.refundedAt,
+        recoveredAt: a.recoveredAt,
+        recoveryReference: a.recoveryReference,
+        booking: a.booking
+          ? { id: a.booking.id, bookingReference: a.booking.bookingReference, tenantName: personName(a.booking.user) }
+          : null,
+        property: a.booking?.property ? { id: a.booking.property.id, label: propertyLabel(a.booking.property) } : null,
+        landlord: l
+          ? {
+              id: l.id,
+              name: personName(l.user),
+              email: l.user?.email ?? null,
+              payoutDetails: {
+                bankName: l.payoutBankName,
+                accountNumber: l.payoutAccountNumber,
+                accountName: l.payoutAccountName,
+              },
+            }
+          : null,
+      };
+    });
+
+    const total = (pick: (i: (typeof items)[number]) => boolean) =>
+      items.filter(pick).reduce((t, i) => t + i.amountKobo, 0);
+    const stage = q.stage ?? 'available';
+    return {
+      totals: {
+        pendingKobo: total((i) => i.stage === 'pending'),
+        availableKobo: total((i) => i.stage === 'available'),
+        paidKobo: total((i) => i.stage === 'paid'),
+        toRecoverKobo: total((i) => i.toRecover),
+      },
+      items: items.filter((i) =>
+        stage === 'all' ? true : stage === 'recover' ? i.toRecover : i.stage === stage,
+      ),
+    };
+  }
+
+  /** Admin sent a landlord their rent outside the app; record it. */
+  async recordPayout(allocationId: string, adminId: string, dto: RecordTransferDto) {
+    let landlordId = '';
+    let amountKobo = 0;
+    await this.ds.transaction(async (em) => {
+      const a = await em.findOne(PaymentAllocation, {
+        where: { id: allocationId, type: AllocationType.RENT },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!a) throw new NotFoundException('Rent share not found');
+      if (a.status !== AllocationStatus.HELD) throw new ConflictException('This rent has already been settled');
+      const payment = await em.findOne(Payment, { where: { id: a.paymentId } });
+      if (payment?.status !== PaymentStatus.SUCCESS) {
+        throw new BadRequestException("This payment didn't go through, so there's no rent to send");
+      }
+      const { stage, availableAt } = shareStage(a, payment.paidAt);
+      if (stage === 'pending') {
+        throw new BadRequestException(
+          `This rent is on hold until ${availableAt?.toDateString()}, two working days after the tenant paid.`,
+        );
+      }
+      const reference = dto.reference.trim();
+      const payout = await em.save(
+        em.create(Payout, {
+          bookingId: a.bookingId,
+          landlordId: a.beneficiaryId!,
+          amountKobo: a.amountKobo,
+          reference: `PO-${randomBytes(5).toString('hex').toUpperCase()}`,
+          status: PayoutStatus.SUCCESS,
+          approvedBy: adminId,
+          processedAt: new Date(),
+          gatewayResponse: { method: 'manual', transferReference: reference, allocationId: a.id },
+        }),
+      );
+      a.status = AllocationStatus.RELEASED;
+      a.releasedAt = new Date();
+      a.releaseReference = reference;
+      a.releasedById = adminId;
+      await em.save(a);
+      const base = {
+        bookingId: a.bookingId,
+        paymentId: a.paymentId,
+        payoutId: payout.id,
+        amountKobo: a.amountKobo,
+        metadata: { allocationId: a.id, landlordId: a.beneficiaryId, reference },
+        description: `Rent paid out to landlord for booking ${a.bookingId}`,
+      };
+      await em.save(
+        em.create(LedgerEntry, [
+          { ...base, accountCode: LedgerAccountCode.LANDLORD_PAYABLE, entryType: LedgerEntryType.DEBIT },
+          { ...base, accountCode: LedgerAccountCode.LANDLORD_PAYOUT_PAID, entryType: LedgerEntryType.CREDIT },
+        ]),
+      );
+      landlordId = a.beneficiaryId!;
+      amountKobo = Number(a.amountKobo);
+    });
+    void this.notifyLandlordPaid(landlordId, amountKobo, dto.reference.trim());
+    return (await this.listPayouts({ stage: 'all' })).items.find((i) => i.id === allocationId);
+  }
+
+  /**
+   * A share refunded after it was paid out (landlord rent or agent share),
+   * and the money has now come back to TuCasa.
+   */
+  async markRecovered(allocationId: string, adminId: string, dto: RecordTransferDto) {
+    await this.ds.transaction(async (em) => {
+      const a = await em.findOne(PaymentAllocation, {
+        where: { id: allocationId, type: In([AllocationType.RENT, AllocationType.AGENT_COMMISSION]) },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!a) throw new NotFoundException('Share not found');
+      if (!(a.status === AllocationStatus.REFUNDED && a.releasedAt)) {
+        throw new BadRequestException('Only shares refunded after they were paid out need recovering');
+      }
+      if (a.recoveredAt) throw new ConflictException('Already marked as recovered');
+      a.recoveredAt = new Date();
+      a.recoveryReference = dto.reference.trim();
+      await em.save(a);
+      const recoverable =
+        a.type === AllocationType.RENT
+          ? LedgerAccountCode.LANDLORD_PAYOUT_RECOVERABLE
+          : LedgerAccountCode.AGENT_COMMISSION_RECOVERABLE;
+      const base = {
+        bookingId: a.bookingId,
+        paymentId: a.paymentId,
+        amountKobo: a.amountKobo,
+        metadata: { allocationId: a.id, reference: a.recoveryReference, by: adminId },
+        description: `${a.type === AllocationType.RENT ? 'Landlord rent' : 'Agent share'} recovered after refund`,
+      };
+      await em.save(
+        em.create(LedgerEntry, [
+          { ...base, accountCode: LedgerAccountCode.PAYSTACK_CLEARING, entryType: LedgerEntryType.DEBIT },
+          { ...base, accountCode: recoverable, entryType: LedgerEntryType.CREDIT },
+        ]),
+      );
+    });
+    return { id: allocationId, recovered: true };
+  }
+
+  private async notifyLandlordPaid(landlordId: string, amountKobo: number, reference: string) {
+    try {
+      const landlord = await this.ds.getRepository(Landlord).findOne({ where: { id: landlordId }, relations: ['user'] });
+      if (!landlord?.user?.email) return;
+      const amount = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(
+        amountKobo / 100,
+      );
+      const site = process.env.FRONTEND_URL ?? getAllowedOrigins()[0];
+      await this.mail.sendAgentNotice(
+        landlord.user.email,
+        `TuCasa sent you ${amount}`,
+        [
+          `Hi ${personName(landlord.user) ?? 'there'},`,
+          `TuCasa has sent ${amount} of rent to your bank account${
+            landlord.payoutAccountNumber ? ` ending ${landlord.payoutAccountNumber.slice(-4)}` : ''
+          }. Transfer reference: ${reference}.`,
+        ],
+        { url: `${site}/landlord/dashboard`, label: 'See your rent' },
+      );
+    } catch (err) {
+      this.logger.warn(`Couldn't email landlord ${landlordId} about a payout: ${err.message}`);
+    }
+  }
+
+  // ─── Ledger ──────────────────────────────────────────────────
+
+  private ledgerRow(l: LedgerEntry, bookingRef?: string | null) {
+    return {
+      id: l.id,
+      account: l.accountCode,
+      accountLabel: ACCOUNT_INFO[l.accountCode]?.label ?? l.accountCode,
+      entryType: l.entryType,
+      amountKobo: Number(l.amountKobo),
+      description: l.description,
+      paymentId: l.paymentId,
+      bookingId: l.bookingId,
+      bookingReference: bookingRef ?? null,
+      refundId: l.refundId,
+      payoutId: l.payoutId,
+      createdAt: l.createdAt,
+    };
+  }
+
+  async balances() {
+    const rows = await this.ds
+      .getRepository(LedgerEntry)
+      .createQueryBuilder('l')
+      .select('l.accountCode', 'account')
+      .addSelect("COALESCE(SUM(CASE WHEN l.entryType = 'DEBIT' THEN l.amountKobo ELSE 0 END), 0)", 'debit')
+      .addSelect("COALESCE(SUM(CASE WHEN l.entryType = 'CREDIT' THEN l.amountKobo ELSE 0 END), 0)", 'credit')
+      .addSelect('COUNT(*)', 'count')
+      .groupBy('l.accountCode')
+      .getRawMany<{ account: LedgerAccountCode; debit: string; credit: string; count: string }>();
+    return (Object.keys(ACCOUNT_INFO) as LedgerAccountCode[]).map((account) => {
+      const r = rows.find((x) => x.account === account);
+      const debit = Number(r?.debit ?? 0);
+      const credit = Number(r?.credit ?? 0);
+      const info = ACCOUNT_INFO[account];
+      return {
+        account,
+        label: info.label,
+        kind: info.kind,
+        debitKobo: debit,
+        creditKobo: credit,
+        balanceKobo: DEBIT_NORMAL.has(info.kind) ? debit - credit : credit - debit,
+        entries: Number(r?.count ?? 0),
+      };
+    });
+  }
+
+  async ledger(q: AdminLedgerQueryDto) {
+    const page = q.page ?? 1;
+    const limit = q.limit ?? 50;
+    const where: Record<string, unknown> = {};
+    if (q.account) where.accountCode = q.account;
+    if (q.paymentId) where.paymentId = q.paymentId;
+    const [rows, total] = await this.ds.getRepository(LedgerEntry).findAndCount({
+      where,
+      order: { createdAt: 'DESC' },
+      skip: (page - 1) * limit,
+      take: limit,
+    });
+    const bookingIds = [...new Set(rows.map((r) => r.bookingId).filter(Boolean))];
+    const bookings = bookingIds.length
+      ? await this.ds.getRepository(Booking).find({ where: { id: In(bookingIds) }, select: ['id', 'bookingReference'] })
+      : [];
+    const totals = await this.ds
+      .getRepository(LedgerEntry)
+      .createQueryBuilder('l')
+      .select("COALESCE(SUM(CASE WHEN l.entryType = 'DEBIT' THEN l.amountKobo ELSE 0 END), 0)", 'debit')
+      .addSelect("COALESCE(SUM(CASE WHEN l.entryType = 'CREDIT' THEN l.amountKobo ELSE 0 END), 0)", 'credit')
+      .getRawOne<{ debit: string; credit: string }>();
+    return {
+      items: rows.map((l) => this.ledgerRow(l, bookings.find((b) => b.id === l.bookingId)?.bookingReference)),
+      total,
+      page,
+      limit,
+      // Every movement is booked twice, so these should always match.
+      debitKobo: Number(totals?.debit ?? 0),
+      creditKobo: Number(totals?.credit ?? 0),
+    };
+  }
+}
+
+type ShareRow = Awaited<ReturnType<FinanceService['earnedShares']>>[number];

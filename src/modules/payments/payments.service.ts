@@ -1,3 +1,4 @@
+import { PayoutDetailsDto } from '@/common/dto/agent.dto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -729,7 +730,24 @@ export class PaymentsService {
       pendingKobo: total('pending'),
       availableKobo: total('available'),
       paidKobo: total('paid'),
+      payoutDetails: this.payoutDetailsOf(landlord),
       items,
     };
+  }
+
+  private payoutDetailsOf(l: Landlord) {
+    return { bankName: l.payoutBankName, accountNumber: l.payoutAccountNumber, accountName: l.payoutAccountName };
+  }
+
+  /** Where TuCasa sends the signed-in landlord's rent. */
+  async updateLandlordPayoutDetails(userId: string, dto: PayoutDetailsDto) {
+    const repo = this.dataSource.getRepository(Landlord);
+    const landlord = await repo.findOne({ where: { userId } });
+    if (!landlord) throw new NotFoundException('Landlord profile not found');
+    landlord.payoutBankName = dto.bankName.trim();
+    landlord.payoutAccountNumber = dto.accountNumber;
+    landlord.payoutAccountName = dto.accountName.trim();
+    await repo.save(landlord);
+    return this.payoutDetailsOf(landlord);
   }
 }

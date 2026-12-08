@@ -1,3 +1,4 @@
+import { RefundsService } from '@/modules/refunds/refunds.service';
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
@@ -23,6 +24,7 @@ export class PaystackWebhookService {
     @InjectRepository(Payment)
     private readonly paymentRepo: Repository<Payment>,
     private readonly paymentsService: PaymentsService,
+    private readonly refunds: RefundsService,
     private readonly config: ConfigService,
   ) {}
 
@@ -141,6 +143,7 @@ export class PaystackWebhookService {
             await this.paymentRepo.save(payment);
             // No share of a refunded payment applies any more.
             await this.paymentsService.reverseAllocations(payment.id, 'Paystack refund processed');
+            await this.refunds.markGatewayResult(payment.id, true);
           }
           break;
         }
@@ -161,6 +164,7 @@ export class PaystackWebhookService {
             payment.status = PaymentStatus.REQUIRES_REVIEW;
             payment.failureReason = `Paystack refund failed: ${refundData.reason || 'unknown'}`;
             await this.paymentRepo.save(payment);
+            await this.refunds.markGatewayResult(payment.id, false, refundData.reason);
           }
           break;
         }
