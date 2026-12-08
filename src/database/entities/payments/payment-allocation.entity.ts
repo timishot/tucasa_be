@@ -16,12 +16,15 @@ export enum AllocationType {
   AGREEMENT_FEE = 'AGREEMENT_FEE',
   CAUTION_FEE = 'CAUTION_FEE',
   COMMISSION = 'COMMISSION',
+  /** The agent's share, taken out of the landlord's rent. */
+  AGENT_COMMISSION = 'AGENT_COMMISSION',
 }
 
 export enum BeneficiaryType {
   LANDLORD = 'LANDLORD',
   TU_CASA = 'TU_CASA',
   TENANT = 'TENANT',
+  AGENT = 'AGENT',
 }
 
 export enum AllocationStatus {
@@ -76,6 +79,24 @@ export class PaymentAllocation {
     default: AllocationStatus.HELD,
   })
   status: AllocationStatus;
+
+  /** AGENT allocations: the agent profile paid, and the assignment it came from. */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  agentId: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  agentAssignmentId: string | null;
+
+  /** When the money left TuCasa, and the bank/transfer reference. */
+  @Column({ type: 'timestamp', nullable: true })
+  releasedAt: Date | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  releaseReference: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  releasedById: string | null;
 
   @CreateDateColumn()
   createdAt: Date;

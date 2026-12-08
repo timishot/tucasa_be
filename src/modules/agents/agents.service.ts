@@ -34,10 +34,22 @@ import { AgentCode } from '@entities/agent/agent-code.entity';
 import { Property } from '@entities/property/property.entity';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
 import {
+  AllocationStatus,
+  AllocationType,
+  LedgerAccountCode,
+  LedgerEntry,
+  LedgerEntryType,
+  Payment,
+  PaymentAllocation,
+  PaymentStatus,
+} from '@entities/payments';
+import {
   AgentListQueryDto,
   ApplyAgentDto,
   AssignmentListQueryDto,
   CreateAgentCodeDto,
+  MarkCommissionPaidDto,
+  PayoutDetailsDto,
   CreateAgentRequestDto,
   CreateAssignmentDto,
   CreateTucasaAgentDto,
@@ -88,6 +100,8 @@ export class AgentsService {
     private readonly propertyRepo: Repository<Property>,
     @InjectRepository(Booking)
     private readonly bookingRepo: Repository<Booking>,
+    @InjectRepository(PaymentAllocation)
+    private readonly allocationRepo: Repository<PaymentAllocation>,
     private readonly dataSource: DataSource,
     private readonly mail: MailService,
   ) {}
@@ -251,7 +265,10 @@ export class AgentsService {
   /** The signed-in landlord's agents (current and past). */
   async listMyLandlordAssignments(userId: string) {
     const landlord = await this.findLandlordByUserOrFail(userId);
-    return this.listAssignments({ landlordId: landlord.id });
+    const list = await this.listAssignments({ landlordId: landlord.id });
+    const earned = await this.earnedByAssignment(list.map((a) => a.id));
+    // What each agent has earned from this landlord's rent so far.
+    return list.map((a) => ({ ...a, earnedKobo: earned.get(a.id) ?? 0 }));
   }
 
   /** Admin: put a TuCasa caretaker on a landlord. Commission is fixed. */
@@ -1050,5 +1067,201 @@ export class AgentsService {
         a.permissions?.[permission] &&
         (!a.propertyIds?.length || a.propertyIds.includes(propertyId)),
     );
+  }
+
+  // ─── Money: the agent's cut of the landlord's rent ─────────
+
+  /**
+   * Who earns on a booking, and how much (percent of the rent). Only the
+   * agent who accepted it, under an assignment that was live for this
+   * property when they did. Used by payments to split the landlord's rent.
+   */
+  async agentCutForBooking(booking: Pick<Booking, 'confirmedBy' | 'confirmedAt' | 'propertyId'>) {
+    if (!booking.confirmedBy) return null;
+    const agent = await this.agentRepo.findOne({ where: { userId: booking.confirmedBy } });
+    if (!agent) return null;
+    const property = await this.propertyRepo.findOne({
+      where: { id: booking.propertyId },
+      select: { id: true, landlordId: true },
+    });
+    if (!property) return null;
+
+    const when = booking.confirmedAt ?? new Date();
+    const assignments = await this.assignmentRepo.find({
+      where: { agentId: agent.id, landlordId: property.landlordId },
+      order: { createdAt: 'DESC' },
+    });
+    const assignment = assignments.find(
+      (a) =>
+        a.status !== AssignmentStatus.PENDING &&
+        a.createdAt <= when &&
+        (!a.endedAt || a.endedAt >= when) &&
+        (!a.propertyIds?.length || a.propertyIds.includes(property.id)),
+    );
+    if (!assignment || !(assignment.commissionPct > 0)) return null;
+    return {
+      agentId: agent.id,
+      assignmentId: assignment.id,
+      commissionPct: assignment.commissionPct,
+    };
+  }
+
+  private commissionView(a: PaymentAllocation & { payment?: Payment }) {
+    const booking = a.booking;
+    return {
+      id: a.id,
+      amountKobo: Number(a.amountKobo),
+      status: a.status,
+      releasedAt: a.releasedAt,
+      releaseReference: a.releaseReference,
+      paidByTenantAt: a.payment?.paidAt ?? null,
+      currency: a.payment?.currency ?? 'NGN',
+      agentAssignmentId: a.agentAssignmentId,
+      booking: booking
+        ? {
+            id: booking.id,
+            bookingReference: booking.bookingReference,
+            moveInDate: booking.moveInDate,
+            tenant: toPublicUser(booking.user),
+            property: booking.property ? this.propertyCard(booking.property) : null,
+          }
+        : null,
+    };
+  }
+
+  /** Commission rows the tenant has actually paid for. */
+  private paidCommissions() {
+    return this.allocationRepo
+      .createQueryBuilder('a')
+      .innerJoinAndSelect('a.payment', 'payment', 'payment.status = :paid', {
+        paid: PaymentStatus.SUCCESS,
+      })
+      .leftJoinAndSelect('a.booking', 'booking')
+      .leftJoinAndSelect('booking.user', 'tenant')
+      .leftJoinAndSelect('booking.property', 'property')
+      .leftJoinAndSelect('property.media', 'media')
+      .where('a.type = :type', { type: AllocationType.AGENT_COMMISSION })
+      .orderBy('payment.paidAt', 'DESC');
+  }
+
+  /** The signed-in agent's earnings: owed, paid, and payout details. */
+  async myEarnings(userId: string) {
+    const agent = await this.agentRepo.findOne({ where: { userId } });
+    if (!agent) throw new NotFoundException('Agent profile not found');
+    const rows = await this.paidCommissions()
+      .andWhere('a.agentId = :agentId', { agentId: agent.id })
+      .getMany();
+    const items = rows.map((r) => this.commissionView(r));
+    const sum = (status: AllocationStatus) =>
+      items.filter((i) => i.status === status).reduce((t, i) => t + i.amountKobo, 0);
+    return {
+      owedKobo: sum(AllocationStatus.HELD),
+      paidKobo: sum(AllocationStatus.RELEASED),
+      items,
+      payoutDetails: {
+        bankName: agent.payoutBankName,
+        accountNumber: agent.payoutAccountNumber,
+        accountName: agent.payoutAccountName,
+      },
+    };
+  }
+
+  async updateMyPayoutDetails(userId: string, dto: PayoutDetailsDto) {
+    const agent = await this.agentRepo.findOne({ where: { userId } });
+    if (!agent) throw new NotFoundException('Agent profile not found');
+    agent.payoutBankName = dto.bankName.trim();
+    agent.payoutAccountNumber = dto.accountNumber.trim();
+    agent.payoutAccountName = dto.accountName.trim();
+    await this.agentRepo.save(agent);
+    return this.myEarnings(userId);
+  }
+
+  /** Admin: every agent commission tenants have paid for. */
+  async listCommissions(status?: AllocationStatus) {
+    const qb = this.paidCommissions();
+    if (status) qb.andWhere('a.status = :status', { status });
+    const rows = await qb.getMany();
+    const agentIds = [...new Set(rows.map((r) => r.agentId).filter((v): v is string => !!v))];
+    const agents = agentIds.length
+      ? await this.agentRepo.find({ where: { id: In(agentIds) }, relations: ['user'] })
+      : [];
+    const byId = new Map(agents.map((a) => [a.id, a]));
+    return rows.map((r) => {
+      const agent = r.agentId ? byId.get(r.agentId) : undefined;
+      return {
+        ...this.commissionView(r),
+        agent: agent
+          ? {
+              id: agent.id,
+              kind: agent.kind,
+              user: toPublicUser(agent.user),
+              payoutDetails: {
+                bankName: agent.payoutBankName,
+                accountNumber: agent.payoutAccountNumber,
+                accountName: agent.payoutAccountName,
+              },
+            }
+          : null,
+      };
+    });
+  }
+
+  /**
+   * Admin records that TuCasa sent an agent their commission (outside the
+   * app, e.g. a bank transfer). Moves it from payable to paid in the ledger.
+   */
+  async markCommissionPaid(id: string, adminId: string, dto: MarkCommissionPaidDto) {
+    await this.dataSource.transaction(async (em) => {
+      const a = await em.findOne(PaymentAllocation, {
+        where: { id, type: AllocationType.AGENT_COMMISSION },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!a) throw new NotFoundException('Commission not found');
+      if (a.status !== AllocationStatus.HELD) {
+        throw new ConflictException('This commission has already been settled');
+      }
+      a.status = AllocationStatus.RELEASED;
+      a.releasedAt = new Date();
+      a.releaseReference = dto.reference.trim();
+      a.releasedById = adminId;
+      await em.save(a);
+      const base = {
+        bookingId: a.bookingId,
+        paymentId: a.paymentId,
+        amountKobo: a.amountKobo,
+        metadata: { allocationId: a.id, agentId: a.agentId, reference: a.releaseReference },
+      };
+      await em.save(
+        em.create(LedgerEntry, [
+          {
+            ...base,
+            accountCode: LedgerAccountCode.AGENT_COMMISSION_PAYABLE,
+            entryType: LedgerEntryType.DEBIT,
+            description: `Agent commission paid out for booking ${a.bookingId}`,
+          },
+          {
+            ...base,
+            accountCode: LedgerAccountCode.AGENT_PAYOUT_PAID,
+            entryType: LedgerEntryType.CREDIT,
+            description: `Agent commission paid out for booking ${a.bookingId}`,
+          },
+        ]),
+      );
+    });
+    const [row] = await this.paidCommissions().andWhere('a.id = :id', { id }).getMany();
+    return this.commissionView(row);
+  }
+
+  /** Landlord view: what each of their agents has earned from their rent. */
+  async earnedByAssignment(assignmentIds: string[]) {
+    if (!assignmentIds.length) return new Map<string, number>();
+    const rows = await this.paidCommissions()
+      .andWhere('a.agentAssignmentId IN (:...ids)', { ids: assignmentIds })
+      .getMany();
+    const totals = new Map<string, number>();
+    rows.forEach((r) =>
+      totals.set(r.agentAssignmentId!, (totals.get(r.agentAssignmentId!) ?? 0) + Number(r.amountKobo)),
+    );
+    return totals;
   }
 }

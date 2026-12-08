@@ -11,6 +11,7 @@ import {
   Min,
   IsNumber,
   MaxLength,
+  Matches,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -22,6 +23,7 @@ import {
 import { AssignmentStatus } from '@entities/agent/agent-assignment.entity';
 import { AgentRequestStatus } from '@entities/agent/agent-request.entity';
 import { BookingStatus } from '@entities/booking/booking.entity';
+import { AllocationStatus } from '@entities/payments';
 
 export class AgentPermissionsDto {
   @IsBoolean() bookings: boolean;
@@ -186,4 +188,28 @@ export class CreateAgentCodeDto {
 
 export class AgentBookingsQueryDto {
   @IsOptional() @IsEnum(BookingStatus) status?: BookingStatus;
+}
+
+/** Agent: where TuCasa should send their commission. */
+export class PayoutDetailsDto {
+  @ApiProperty() @IsString() @MaxLength(100)
+  bankName: string;
+
+  @ApiProperty({ example: '0123456789' })
+  @IsString() @Matches(/^\d{10}$/, { message: 'Account number must be 10 digits' })
+  accountNumber: string;
+
+  @ApiProperty() @IsString() @MaxLength(120)
+  accountName: string;
+}
+
+/** Admin: record that an agent's commission was sent. */
+export class MarkCommissionPaidDto {
+  @ApiProperty({ description: 'Bank transfer or payout reference' })
+  @IsString() @MaxLength(120)
+  reference: string;
+}
+
+export class CommissionListQueryDto {
+  @IsOptional() @IsEnum(AllocationStatus) status?: AllocationStatus;
 }

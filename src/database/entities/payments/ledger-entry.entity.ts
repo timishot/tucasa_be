@@ -20,6 +20,9 @@ export enum LedgerAccountCode {
   REFUND_PAYABLE = 'REFUND_PAYABLE',
   PAYSTACK_FEES_EXPENSE = 'PAYSTACK_FEES_EXPENSE',
   LANDLORD_PAYOUT_PAID = 'LANDLORD_PAYOUT_PAID',
+  /** Agent's share of a landlord's rent, owed until TuCasa pays it. */
+  AGENT_COMMISSION_PAYABLE = 'AGENT_COMMISSION_PAYABLE',
+  AGENT_PAYOUT_PAID = 'AGENT_PAYOUT_PAID',
 }
 
 @Entity('ledger_entries')

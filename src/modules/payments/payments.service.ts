@@ -30,6 +30,7 @@ import { Property, PropertyStatus } from '@entities/property/property.entity';
 import { RentalConditions } from '@entities/property/rental-conditions.entity';
 import { Users } from '@database/entities';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
+import { AgentsService } from '@/modules/agents/agents.service';
 
 @Injectable()
 export class PaymentsService {
@@ -45,6 +46,7 @@ export class PaymentsService {
     @InjectRepository(RentalConditions)
     private readonly rentalConditionsRepo: Repository<RentalConditions>,
     private readonly paystack: PaystackService,
+    private readonly agents: AgentsService,
     private readonly dataSource: DataSource,
     private readonly config: ConfigService,
   ) {}
@@ -132,6 +134,13 @@ export class PaymentsService {
     // ── 6. Create payment record ───────────────────────────────
     const breakdown = await this.calculateBookingBreakdown(booking);
     const totalKobo = breakdown.total;
+
+    // An agent who accepted this booking earns their share of the rent,
+    // paid out of the landlord's part. The tenant pays the same either way.
+    const agentCut = await this.agents.agentCutForBooking(booking);
+    const agentKobo = agentCut
+      ? Math.round((breakdown.rentKobo * agentCut.commissionPct) / 100)
+      : 0;
     const reference = `TC_${randomUUID()
       .replace(/-/g, '')
       .slice(0, 20)
@@ -150,10 +159,22 @@ export class PaymentsService {
         {
           bookingId: booking.id,
           type: AllocationType.RENT,
-          amountKobo: breakdown.rentKobo + breakdown.additionalFeesKobo,
+          amountKobo: breakdown.rentKobo - agentKobo + breakdown.additionalFeesKobo,
           beneficiaryType: BeneficiaryType.LANDLORD,
           beneficiaryId: booking.property.landlordId,
         },
+        ...(agentCut && agentKobo > 0
+          ? [
+              {
+                bookingId: booking.id,
+                type: AllocationType.AGENT_COMMISSION,
+                amountKobo: agentKobo,
+                beneficiaryType: BeneficiaryType.AGENT,
+                agentId: agentCut.agentId,
+                agentAssignmentId: agentCut.assignmentId,
+              },
+            ]
+          : []),
         {
           bookingId: booking.id,
           type: AllocationType.COMMISSION,
@@ -495,6 +516,8 @@ export class PaymentsService {
           return LedgerAccountCode.CAUTION_DEPOSIT_LIABILITY;
         case AllocationType.COMMISSION:
           return LedgerAccountCode.TU_CASA_COMMISSION_REVENUE;
+        case AllocationType.AGENT_COMMISSION:
+          return LedgerAccountCode.AGENT_COMMISSION_PAYABLE;
       }
     };
 

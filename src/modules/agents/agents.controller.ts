@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -19,6 +20,9 @@ import {
   AgentListQueryDto,
   AgentRequestListQueryDto,
   AgentBookingsQueryDto,
+  CommissionListQueryDto,
+  MarkCommissionPaidDto,
+  PayoutDetailsDto,
   ApplyAgentDto,
   CreateAgentCodeDto,
   RejectAgentDto,
@@ -81,6 +85,20 @@ export class AgentsController {
     return this.agents.myBookings(user.id, query.status);
   }
 
+  @Get('me/earnings')
+  @Roles([ROLE.AGENT])
+  @ApiOperation({ summary: "The signed-in agent's commission: owed, paid, payout details" })
+  myEarnings(@CurrentUser() user: Users) {
+    return this.agents.myEarnings(user.id);
+  }
+
+  @Put('me/payout-details')
+  @Roles([ROLE.AGENT])
+  @ApiOperation({ summary: 'Where TuCasa should send your commission' })
+  payoutDetails(@Body() dto: PayoutDetailsDto, @CurrentUser() user: Users) {
+    return this.agents.updateMyPayoutDetails(user.id, dto);
+  }
+
   @Get('me')
   @Roles([ROLE.AGENT])
   @ApiOperation({ summary: "The signed-in agent's profile and assignments" })
@@ -118,6 +136,30 @@ export class AgentsController {
     @CurrentUser() user: Users,
   ) {
     return this.agents.rejectApplication(id, user.id, dto.reason);
+  }
+}
+
+@ApiTags('Agents')
+@Controller('agent-commissions')
+export class AgentCommissionsController {
+  constructor(private readonly agents: AgentsService) {}
+
+  @Get()
+  @Roles([ROLE.ADMIN])
+  @ApiOperation({ summary: 'Agent commissions tenants have paid for (Admin only)' })
+  list(@Query() query: CommissionListQueryDto) {
+    return this.agents.listCommissions(query.status);
+  }
+
+  @Post(':id/paid')
+  @Roles([ROLE.ADMIN])
+  @ApiOperation({ summary: 'Record that an agent was paid their commission (Admin only)' })
+  markPaid(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: MarkCommissionPaidDto,
+    @CurrentUser() user: Users,
+  ) {
+    return this.agents.markCommissionPaid(id, user.id, dto);
   }
 }
 

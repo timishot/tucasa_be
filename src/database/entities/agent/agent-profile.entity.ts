@@ -77,6 +77,16 @@ export class AgentProfile {
   @Column({ type: 'text', nullable: true })
   bio: string;
 
+  /** Where TuCasa sends the agent's commission. Entered by the agent. */
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  payoutBankName: string | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  payoutAccountNumber: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  payoutAccountName: string | null;
+
   /** Admin who approved or rejected a TuCasa application. */
   @Column({ type: 'uuid', nullable: true })
   reviewedById: string | null;

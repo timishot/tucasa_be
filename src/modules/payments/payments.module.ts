@@ -22,10 +22,12 @@ import { PaystackWebhookService } from '@/modules/providers/paystack/paystack-we
 import { paystackProvider } from '@/modules/providers/paystack/paystack.provider';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { RefundsController } from '@/modules/refunds/refunds.controller';
+import { AgentsModule } from '@/modules/agents/agents.module';
 
 @Module({
   imports: [
     ConfigModule,
+    AgentsModule,
     TypeOrmModule.forFeature([
       Payment,
       PaymentAllocation,
