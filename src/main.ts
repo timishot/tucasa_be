@@ -1,0 +1,74 @@
+import { NestFactory } from '@nestjs/core';
+import { corsOrigin } from '@/config/origins.config';
+import { ValidationPipe } from '@nestjs/common';
+import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
+import { AppModule } from './app.module';
+import { apiReference } from '@scalar/nestjs-api-reference';
+
+async function bootstrap() {
+  console.log('🚀 Starting Tu Casa API...');
+
+  const app = await NestFactory.create(AppModule, {
+    bufferLogs: true,
+    rawBody: true,
+    bodyParser: true,
+  });
+
+  // Cookies are SameSite=None, so only listed origins may make credentialed
+  // requests — in development too (see config/origins.config.ts).
+  app.enableCors({
+    origin: corsOrigin,
+    credentials: true,
+  });
+
+  // Global validation pipe
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      transformOptions: {
+        enableImplicitConversion: true,
+      },
+    }),
+  );
+  console.log('✅ Global validation pipe configured');
+
+  // Swagger configuration
+  if (process.env.NODE_ENV === 'production')
+    console.log('ℹ️ API documentation is disabled in production');
+  else {
+    const config = new DocumentBuilder()
+      .setTitle('Tu Casa API')
+      .setDescription('API documentation for the Tu Casa application')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .build();
+
+    const document = SwaggerModule.createDocument(app, config);
+
+    app.use(
+      '/api/reference',
+      apiReference({
+        cdn: 'https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.44.16',
+        theme: 'purple',
+        content: document,
+      }),
+    );
+    console.log('📚 API reference documentation configured');
+  }
+
+  await app.listen(3001);
+
+  const serverUrl = await app.getUrl();
+  console.log('\n=== Tu Casa API Server Information ===');
+  console.log(`🌍 Server URL: ${serverUrl}`);
+  console.log(`📖 API Documentation: ${serverUrl}/api/reference`);
+  console.log(`🔒 Environment: ${process.env.NODE_ENV || 'development'}`);
+  console.log('=========================================\n');
+}
+
+bootstrap().catch((error) => {
+  console.error('❌ Error during bootstrap:', error);
+  process.exit(1);
+});

@@ -1,0 +1,90 @@
+// database/entities/landlord.entity.ts
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  CreateDateColumn,
+  UpdateDateColumn,
+  OneToOne,
+  OneToMany,
+  JoinColumn,
+  Index,
+} from 'typeorm';
+
+import { LandlordVerification } from './landlord-verification.entity';
+import { Users } from '@database/entities';
+import { Property } from '@entities/property/property.entity';
+import { Management } from '@entities/management/management.entity';
+
+export enum LandlordStatus {
+  PENDING = 'pending',
+  ACTIVE = 'active',
+  SUSPENDED = 'suspended',
+  INACTIVE = 'inactive',
+}
+
+export enum LandlordType {
+  PRIVATE = 'private',
+  AGENCY = 'agency',
+}
+
+@Entity('landlord')
+@Index(['userId'])
+@Index(['status'])
+@Index(['type'])
+export class Landlord {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'uuid', unique: true })
+  userId: string;
+
+  @OneToOne(() => Users)
+  @JoinColumn({ name: 'userId' })
+  user: Users;
+
+  @Column({
+    type: 'enum',
+    enum: LandlordStatus,
+    default: LandlordStatus.PENDING,
+  })
+  status: LandlordStatus;
+
+  @Column({
+    type: 'enum',
+    enum: LandlordType,
+    nullable: true,
+  })
+  type: LandlordType;
+
+  @Column({ nullable: true })
+  totalProperties: string;
+
+  @Column({ nullable: true })
+  country: string;
+
+  @Column({ nullable: true })
+  phoneNumber: string;
+
+  @Column({ type: 'timestamp', nullable: true })
+  verifiedAt: Date;
+
+  @Column({ type: 'uuid', nullable: true })
+  verifiedBy: string;
+
+  @OneToMany(() => Property, (property) => property.landlord)
+  properties: Property[];
+
+  @OneToOne(() => Management, (management) => management.landlord)
+  @JoinColumn()
+  management: Management;
+
+  @OneToOne(() => LandlordVerification, (verification) => verification.landlord)
+  verification: LandlordVerification;
+
+  @CreateDateColumn()
+  createdAt: Date;
+
+  @UpdateDateColumn()
+  updatedAt: Date;
+}

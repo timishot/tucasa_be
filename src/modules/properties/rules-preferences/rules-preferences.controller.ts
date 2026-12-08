@@ -3,17 +3,23 @@ import {
   Body,
   Controller,
   Get,
+  Post,
   Param,
   Put,
   Delete,
-  UseGuards,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
-
+import { ApiOperation, ApiTags, ApiResponse } from '@nestjs/swagger';
 import { Roles } from '@thallesp/nestjs-better-auth';
-import { Roles as ROLE } from '@/lib/auth'
-import { UpdateRulesPreferencesDto } from '@/common/dto/rules-preferences.dto';
-import { RulesPreferencesService } from '@/modules/rules-preferences/rules-preferences.service';
+import { Role as ROLE } from '@/common/enums/role.enum';
+import { OwnsProperty } from '@/common/guards/property-owner.guard';
+import {
+  CreateRulesPreferencesDto,
+  UpdateRulesPreferencesDto,
+  RulesPreferencesResponseDto,
+} from '@/common/dto/rules-preferences.dto';
+import { RulesPreferencesService } from './rules-preferences.service';
 
 @ApiTags('Rules Preferences')
 @Controller('properties/:propertyId/rules-preferences')
@@ -22,15 +28,60 @@ export class RulesPreferencesController {
     private readonly rulesPreferencesService: RulesPreferencesService,
   ) {}
 
+  @Post()
+  @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
+  @OwnsProperty()
+  @ApiOperation({ summary: 'Create rules preferences for a property' })
+  @ApiResponse({
+    status: 201,
+    description: 'Rules preferences created successfully',
+    type: RulesPreferencesResponseDto,
+  })
+  @ApiResponse({ status: 404, description: 'Property not found' })
+  @ApiResponse({
+    status: 409,
+    description: 'Rules preferences already exist for this property',
+  })
+  async create(
+    @Param('propertyId') propertyId: string,
+    @Body() dto: CreateRulesPreferencesDto,
+  ) {
+    return this.rulesPreferencesService.create(propertyId, dto);
+  }
+
   @Get()
   @ApiOperation({ summary: 'Get rules preferences by property ID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Rules preferences retrieved successfully',
+    type: RulesPreferencesResponseDto,
+  })
+  @ApiResponse({ status: 204, description: 'No rules preferences found' })
   async findByPropertyId(@Param('propertyId') propertyId: string) {
-    return this.rulesPreferencesService.findByPropertyId(propertyId);
+    const rulesPreferences =
+      await this.rulesPreferencesService.findByPropertyId(propertyId);
+
+    // ✅ Return 204 No Content if not found
+    if (!rulesPreferences) {
+      return {
+        statusCode: HttpStatus.NO_CONTENT,
+        message: 'No rules preferences found for this property',
+        data: null,
+      };
+    }
+
+    return rulesPreferences;
   }
 
   @Put()
-  @Roles([ROLE.USER, ROLE.ADMIN])
-  @ApiOperation({ summary: 'Update rules preferences' })
+  @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
+  @OwnsProperty()
+  @ApiOperation({ summary: 'Update rules preferences (creates if not exists)' })
+  @ApiResponse({
+    status: 200,
+    description: 'Rules preferences updated successfully',
+    type: RulesPreferencesResponseDto,
+  })
   async update(
     @Param('propertyId') propertyId: string,
     @Body() dto: UpdateRulesPreferencesDto,
@@ -39,8 +90,15 @@ export class RulesPreferencesController {
   }
 
   @Delete()
-  @Roles([ROLE.USER, ROLE.ADMIN])
+  @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
+  @OwnsProperty()
+  @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete rules preferences' })
+  @ApiResponse({
+    status: 204,
+    description: 'Rules preferences deleted successfully',
+  })
+  @ApiResponse({ status: 404, description: 'Rules preferences not found' })
   async delete(@Param('propertyId') propertyId: string) {
     return this.rulesPreferencesService.delete(propertyId);
   }

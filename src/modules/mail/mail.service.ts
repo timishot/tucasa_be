@@ -1,0 +1,150 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import * as nodemailer from 'nodemailer';
+
+@Injectable()
+export class MailService {
+  private transporter: nodemailer.Transporter;
+  private readonly logger = new Logger(MailService.name);
+
+  constructor(private readonly configService: ConfigService) {
+    const host = this.configService.get<string>('mail.host');
+    const port = Number(this.configService.get<any>('mail.port') || 587);
+    const secure =
+      String(this.configService.get<any>('mail.secure') || 'false') === 'true';
+    const user = this.configService.get<string>('mail.user');
+    const pass = this.configService.get<string>('mail.password');
+
+    this.transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure,
+      auth: user && pass ? { user, pass } : undefined,
+      pool: true, // enable pooling for reliability under load
+      maxConnections: 5,
+      maxMessages: 100,
+      logger: true,
+      tls: { rejectUnauthorized: false }, // adjust if your provider needs it
+    });
+
+    // verify transporter on startup and log result
+    this.transporter
+      .verify()
+      .then(() =>
+        this.logger.log(
+          `Mail transporter verified (host=${host}, port=${port}, secure=${secure})`,
+        ),
+      )
+      .catch((err) =>
+        this.logger.error(
+          'Mail transporter verification failed',
+          err?.message ?? err,
+        ),
+      );
+  }
+
+  private async sendWithRetry(
+    mailOptions: nodemailer.SendMailOptions,
+    retries = 3,
+    backoffMs = 500,
+  ) {
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      try {
+        const info = await this.transporter.sendMail(mailOptions);
+        this.logger.log(
+          `Email sent: messageId=${info.messageId} accepted=${JSON.stringify(info.accepted)} rejected=${JSON.stringify(info.rejected)}`,
+        );
+        return info;
+      } catch (err) {
+        this.logger.warn(
+          `sendMail attempt ${attempt} failed: ${err?.message ?? err}`,
+        );
+        if (attempt === retries) {
+          this.logger.error(
+            'All sendMail attempts failed',
+            err?.message ?? err,
+          );
+          throw err;
+        }
+        await new Promise((res) => setTimeout(res, backoffMs * attempt));
+      }
+    }
+  }
+
+  async sendPasswordResetEmail(
+    to: string,
+    resetUrl: string,
+    token?: string,
+    fullName?: string,
+  ): Promise<void> {
+    const from = this.configService.get<string>(
+      'mail.from',
+      'noreply@tucasa.me',
+    );
+    const html = `
+      <h4>Hello ${fullName},</h4>
+      <p>We received a request to reset your password for your Tu Casa account.</p>
+      <p>Click the link below to reset your password:</p>
+      <p><a href="${resetUrl}">Reset Password</a></p>
+      ${token ? `<h4>Your reset token:</h4><h4>${token}</h4>` : ''}
+      <p>This link will expire in 1 hour.</p>
+      <p>If you didn't request this, please ignore this email.</p>
+      <p>Best regards,<br>TutorTrack Team</p>
+    `;
+
+    try {
+      this.logger.log(`Preparing to send password reset email to: ${to}`);
+      await this.sendWithRetry({
+        to,
+        from,
+        subject: 'Reset Your Password - TutorTrack',
+        html,
+      });
+      this.logger.log(`Password reset email sent to: ${to}`);
+    } catch (error) {
+      this.logger.error(
+        'Error sending password reset email',
+        error?.message ?? error,
+      );
+      throw error;
+    }
+  }
+
+  async sendEmailVerificationEmail(
+    email: string,
+    url: string,
+    firstName: string,
+    token?: string,
+  ) {
+    const from = this.configService.get<string>(
+      'mail.from',
+      'noreply@tucasa.me',
+    );
+    const html = `
+      <h4>Hello ${firstName},</h4>
+      <p>Thank you for registering with Tu Casa! Please verify your email address by clicking the link below:</p>
+      <h4><a href="${url}">Verify Email</a></h4>
+      ${token ? `<p>Use the following token to complete the verification:</p><h4>${token}</h4>` : ''}
+      <p>This link will expire in 15 minutes.</p>
+      <p>If you didn't create an account, please ignore this email.</p>
+      <p>Best regards,<br>TutorTrack Team</p>
+    `;
+
+    try {
+      this.logger.log(`Preparing to send email verification to: ${email}`);
+      await this.sendWithRetry({
+        to: email,
+        from,
+        subject: 'Verify Your Email - Tu Casa',
+        html,
+      });
+      this.logger.log(`Email verification sent to: ${email}`);
+    } catch (error) {
+      this.logger.error(
+        'Error sending email verification email',
+        error?.message ?? error,
+      );
+      throw error;
+    }
+  }
+}

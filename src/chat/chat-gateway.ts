@@ -1,0 +1,778 @@
+//
+// import {
+//   WebSocketGateway,
+//   WebSocketServer,
+//   SubscribeMessage,
+//   MessageBody,
+//   ConnectedSocket,
+//   OnGatewayInit,
+//   OnGatewayConnection,
+//   OnGatewayDisconnect,
+// } from '@nestjs/websockets';
+// import { Server, Socket } from 'socket.io';
+// import { Logger } from '@nestjs/common';
+// import { MessageService } from './message.service';
+// import { ConversationService } from './conversation.service';
+//
+// @WebSocketGateway({
+//   cors: {
+//     origin: ['http://localhost:3000', 'http://localhost:3001'],
+//     credentials: true,
+//     methods: ['GET', 'POST'],
+//   },
+//   namespace: 'chat',
+//   transports: ['websocket', 'polling'],
+// })
+// export class ChatGateway
+//   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+// {
+//   @WebSocketServer()
+//   server: Server;
+//
+//   private readonly logger = new Logger(ChatGateway.name);
+//   private userSockets: Map<string, string[]> = new Map();
+//   private conversationRooms: Map<string, Set<string>> = new Map();
+//
+//   constructor(
+//     private messageService: MessageService,
+//     private conversationService: ConversationService,
+//   ) {}
+//
+//   afterInit(server: Server) {
+//     this.logger.log('✅ Chat WebSocket server initialized on namespace /chat');
+//   }
+//
+//   handleConnection(client: Socket) {
+//     const userId = client.handshake.auth.userId || client.handshake.query.userId;
+//
+//     this.logger.log(`🔌 Client connected: ${client.id}, userId: ${userId}`);
+//
+//     if (!userId) {
+//       this.logger.warn(`⚠️ Client ${client.id} connected without userId, disconnecting`);
+//       client.emit('error', { message: 'Authentication required' });
+//       client.disconnect();
+//       return;
+//     }
+//
+//     // Store socket connection for user
+//     const existingSockets = this.userSockets.get(userId) || [];
+//     existingSockets.push(client.id);
+//     this.userSockets.set(userId, existingSockets);
+//
+//     // Join user to their personal room for private messages
+//     client.join(`user:${userId}`);
+//
+//     this.logger.log(`✅ User ${userId} connected with socket ${client.id}`);
+//     this.logger.log(`📊 Active connections: ${this.userSockets.size}`);
+//
+//     // Send confirmation to client
+//     client.emit('connected', {
+//       userId,
+//       socketId: client.id,
+//       message: 'Connected to chat server',
+//     });
+//   }
+//
+//   handleDisconnect(client: Socket) {
+//     this.logger.log(`🔌 Client disconnected: ${client.id}`);
+//
+//     // Remove socket from user mapping
+//     for (const [userId, sockets] of this.userSockets.entries()) {
+//       const index = sockets.indexOf(client.id);
+//       if (index !== -1) {
+//         sockets.splice(index, 1);
+//         if (sockets.length === 0) {
+//           this.userSockets.delete(userId);
+//           this.logger.log(`👤 User ${userId} completely disconnected`);
+//         } else {
+//           this.userSockets.set(userId, sockets);
+//           this.logger.log(`👤 User ${userId} has ${sockets.length} remaining connections`);
+//         }
+//         break;
+//       }
+//     }
+//
+//     // Remove from conversation rooms
+//     for (const [conversationId, sockets] of this.conversationRooms.entries()) {
+//       if (sockets.has(client.id)) {
+//         sockets.delete(client.id);
+//         if (sockets.size === 0) {
+//           this.conversationRooms.delete(conversationId);
+//         }
+//         break;
+//       }
+//     }
+//   }
+//
+//   @SubscribeMessage('send_message')
+//   async handleSendMessage(
+//     @MessageBody()
+//     data: { conversationId: string; content: string; attachments?: any[] },
+//     @ConnectedSocket() client: Socket,
+//   ) {
+//     try {
+//       const userId = client.handshake.auth.userId;
+//       this.logger.log(`📨 Message from ${userId} in conversation ${data.conversationId}`);
+//       this.logger.log(`📝 Content: ${data.content?.substring(0, 50)}...`);
+//
+//       if (!userId) {
+//         client.emit('error', { message: 'User not authenticated' });
+//         return;
+//       }
+//
+//       // Save message to database
+//       const message = await this.messageService.createMessage({
+//         conversationId: data.conversationId,
+//         senderId: userId,
+//         content: data.content,
+//         attachments: data.attachments,
+//       });
+//
+//       // Get conversation to find receiver
+//       const conversation = await this.conversationService.findById(
+//         data.conversationId,
+//       );
+//       const receiverId =
+//         conversation.participantOneId === userId
+//           ? conversation.participantTwoId
+//           : conversation.participantOneId;
+//
+//       this.logger.log(`📤 Message receiver: ${receiverId}`);
+//
+//       // Update conversation last message
+//       await this.conversationService.updateLastMessage(
+//         data.conversationId,
+//         data.content || '📎 Attachment',
+//         new Date(),
+//       );
+//
+//       // Emit to receiver if online
+//       this.server.to(`user:${receiverId}`).emit('new_message', {
+//         ...message,
+//         conversationId: data.conversationId,
+//         sender: {
+//           id: userId,
+//         },
+//       });
+//
+//       // Also emit to conversation room for anyone in it
+//       this.server.to(`conversation:${data.conversationId}`).emit('new_message', {
+//         ...message,
+//         conversationId: data.conversationId,
+//       });
+//
+//       // Emit back to sender for confirmation
+//       client.emit('message_sent', message);
+//
+//       return { success: true, message };
+//     } catch (error) {
+//       this.logger.error(`❌ Error sending message: ${error.message}`);
+//       client.emit('error', { message: error.message });
+//       return { success: false, error: error.message };
+//     }
+//   }
+//
+//   @SubscribeMessage('mark_read')
+//   async handleMarkRead(
+//     @MessageBody() data: { messageId: string; conversationId: string },
+//     @ConnectedSocket() client: Socket,
+//   ) {
+//     try {
+//       const userId = client.handshake.auth.userId;
+//       this.logger.log(`👁️ User ${userId} marked message ${data.messageId} as read`);
+//
+//       await this.messageService.markAsRead(data.messageId, userId);
+//
+//       // Notify sender that message was read
+//       const message = await this.messageService.findById(data.messageId);
+//       if (message) {
+//         this.server.to(`user:${message.senderId}`).emit('message_read', {
+//           messageId: data.messageId,
+//           conversationId: data.conversationId,
+//         });
+//
+//         // Also notify in conversation room
+//         this.server.to(`conversation:${data.conversationId}`).emit('message_read', {
+//           messageId: data.messageId,
+//           conversationId: data.conversationId,
+//           userId: userId,
+//         });
+//       }
+//
+//       return { success: true };
+//     } catch (error) {
+//       this.logger.error(`❌ Error marking message as read: ${error.message}`);
+//       return { success: false, error: error.message };
+//     }
+//   }
+//
+//   @SubscribeMessage('typing')
+//   handleTyping(
+//     @MessageBody() data: { conversationId: string; isTyping: boolean },
+//     @ConnectedSocket() client: Socket,
+//   ) {
+//     const userId = client.handshake.auth.userId;
+//     this.logger.log(`⌨️ User ${userId} ${data.isTyping ? 'started' : 'stopped'} typing`);
+//
+//     // Broadcast to conversation room
+//     client.broadcast
+//       .to(`conversation:${data.conversationId}`)
+//       .emit('user_typing', {
+//         userId,
+//         isTyping: data.isTyping,
+//       });
+//
+//     // Also send to user's personal room
+//     const conversation = this.conversationService.findById(data.conversationId);
+//     // We'll handle this differently - broadcast to all except sender
+//     client.broadcast.emit('user_typing', {
+//       userId,
+//       isTyping: data.isTyping,
+//       conversationId: data.conversationId,
+//     });
+//   }
+//
+//   @SubscribeMessage('join_conversation')
+//   handleJoinConversation(
+//     @MessageBody() data: { conversationId: string },
+//     @ConnectedSocket() client: Socket,
+//   ) {
+//     const userId = client.handshake.auth.userId;
+//     this.logger.log(`📥 Client ${client.id} (user ${userId}) joining conversation: ${data.conversationId}`);
+//
+//     client.join(`conversation:${data.conversationId}`);
+//
+//     // Track room membership
+//     if (!this.conversationRooms.has(data.conversationId)) {
+//       this.conversationRooms.set(data.conversationId, new Set());
+//     }
+//     this.conversationRooms.get(data.conversationId)?.add(client.id);
+//
+//     client.emit('joined_conversation', {
+//       conversationId: data.conversationId,
+//       success: true,
+//     });
+//   }
+//
+//   @SubscribeMessage('leave_conversation')
+//   handleLeaveConversation(
+//     @MessageBody() data: { conversationId: string },
+//     @ConnectedSocket() client: Socket,
+//   ) {
+//     this.logger.log(`📤 Client ${client.id} leaving conversation: ${data.conversationId}`);
+//     client.leave(`conversation:${data.conversationId}`);
+//
+//     // Remove from tracking
+//     const room = this.conversationRooms.get(data.conversationId);
+//     if (room) {
+//       room.delete(client.id);
+//       if (room.size === 0) {
+//         this.conversationRooms.delete(data.conversationId);
+//       }
+//     }
+//
+//     client.emit('left_conversation', {
+//       conversationId: data.conversationId,
+//       success: true,
+//     });
+//   }
+// }
+
+// chat/chat-gateway.ts
+import {
+  WebSocketGateway,
+  WebSocketServer,
+  SubscribeMessage,
+  MessageBody,
+  ConnectedSocket,
+  OnGatewayInit,
+  OnGatewayConnection,
+  OnGatewayDisconnect,
+} from '@nestjs/websockets';
+import { Server, Socket } from 'socket.io';
+import { Logger } from '@nestjs/common';
+import { AuthService } from '@thallesp/nestjs-better-auth';
+import { fromNodeHeaders } from 'better-auth/node';
+import { MessageService } from './message.service';
+import { ConversationService } from './conversation.service';
+import { corsOrigin } from '@/config/origins.config';
+
+@WebSocketGateway({
+  cors: {
+    // Same origins as the HTTP API (see main.ts). Sockets authenticate with
+    // the session cookie, so production must not reflect arbitrary origins.
+    origin: corsOrigin,
+    credentials: true,
+    methods: ['GET', 'POST'],
+  },
+  namespace: 'chat',
+  transports: ['websocket', 'polling'],
+})
+export class ChatGateway
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+{
+  @WebSocketServer()
+  server: Server;
+
+  private readonly logger = new Logger(ChatGateway.name);
+  private userSockets: Map<string, string[]> = new Map();
+  private conversationRooms: Map<string, Set<string>> = new Map();
+
+  constructor(
+    private messageService: MessageService,
+    private conversationService: ConversationService,
+    private authService: AuthService,
+  ) {}
+
+  /** The authenticated user id, set in handleConnection from the session. */
+  private userIdOf(client: Socket): string | undefined {
+    return client.data?.userId;
+  }
+
+  afterInit(server: Server) {
+    this.logger.log('✅ Chat WebSocket server initialized on namespace /chat');
+  }
+
+  async handleConnection(client: Socket) {
+    // Identity comes from the better-auth session cookie sent with the
+    // handshake, never from client-supplied fields (auth.userId / query).
+    let userId: string | undefined;
+    try {
+      const session = await this.authService.api.getSession({
+        headers: fromNodeHeaders(client.handshake.headers),
+      });
+      userId = session?.user?.id;
+    } catch (err) {
+      this.logger.warn(
+        `Session lookup failed for ${client.id}: ${err.message}`,
+      );
+    }
+
+    if (!userId) {
+      this.logger.warn(
+        `⚠️ Client ${client.id} has no valid session, disconnecting`,
+      );
+      client.emit('error', { message: 'Authentication required' });
+      client.disconnect(true);
+      return;
+    }
+
+    client.data.userId = userId;
+    this.logger.log(`🔌 Client connected: ${client.id}, userId: ${userId}`);
+
+    const existingSockets = this.userSockets.get(userId) || [];
+    existingSockets.push(client.id);
+    this.userSockets.set(userId, existingSockets);
+
+    client.join(`user:${userId}`);
+
+    this.logger.log(`✅ User ${userId} connected with socket ${client.id}`);
+    this.logger.log(`📊 Active connections: ${this.userSockets.size}`);
+
+    client.emit('connected', {
+      userId,
+      socketId: client.id,
+      message: 'Connected to chat server',
+    });
+  }
+
+  handleDisconnect(client: Socket) {
+    this.logger.log(`🔌 Client disconnected: ${client.id}`);
+
+    for (const [userId, sockets] of this.userSockets.entries()) {
+      const index = sockets.indexOf(client.id);
+      if (index !== -1) {
+        sockets.splice(index, 1);
+        if (sockets.length === 0) {
+          this.userSockets.delete(userId);
+          this.logger.log(`👤 User ${userId} completely disconnected`);
+        } else {
+          this.userSockets.set(userId, sockets);
+          this.logger.log(
+            `👤 User ${userId} has ${sockets.length} remaining connections`,
+          );
+        }
+        break;
+      }
+    }
+
+    for (const [conversationId, sockets] of this.conversationRooms.entries()) {
+      if (sockets.has(client.id)) {
+        sockets.delete(client.id);
+        if (sockets.size === 0) {
+          this.conversationRooms.delete(conversationId);
+        }
+        break;
+      }
+    }
+  }
+
+  @SubscribeMessage('send_message')
+  async handleSendMessage(
+    @MessageBody()
+    data: { conversationId: string; content: string; attachments?: any[] },
+    @ConnectedSocket() client: Socket,
+  ) {
+    try {
+      const userId = this.userIdOf(client);
+      this.logger.log(
+        `📨 Message from ${userId} in conversation ${data.conversationId}`,
+      );
+
+      if (!userId) {
+        client.emit('error', { message: 'User not authenticated' });
+        return;
+      }
+
+      const conversation = await this.conversationService.findForParticipant(
+        data.conversationId,
+        userId,
+      );
+
+      const message = await this.messageService.createMessage({
+        conversationId: data.conversationId,
+        senderId: userId,
+        content: data.content,
+        attachments: data.attachments,
+      });
+
+      const receiverId =
+        conversation.participantOneId === userId
+          ? conversation.participantTwoId
+          : conversation.participantOneId;
+
+      this.logger.log(`📤 Message receiver: ${receiverId}`);
+
+      await this.conversationService.updateLastMessage(
+        data.conversationId,
+        data.content || '📎 Attachment',
+        new Date(),
+      );
+
+      // Emit to receiver if online
+      this.server.to(`user:${receiverId}`).emit('new_message', {
+        ...message,
+        conversationId: data.conversationId,
+        sender: {
+          id: userId,
+        },
+      });
+
+      this.server
+        .to(`conversation:${data.conversationId}`)
+        .emit('new_message', {
+          ...message,
+          conversationId: data.conversationId,
+        });
+
+      client.emit('message_sent', message);
+
+      return { success: true, message };
+    } catch (error) {
+      this.logger.error(`❌ Error sending message: ${error.message}`);
+      client.emit('error', { message: error.message });
+      return { success: false, error: error.message };
+    }
+  }
+
+  @SubscribeMessage('mark_read')
+  async handleMarkRead(
+    @MessageBody() data: { messageId: string; conversationId: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    try {
+      const userId = this.userIdOf(client);
+      this.logger.log(
+        `👁️ User ${userId} marked message ${data.messageId} as read`,
+      );
+
+      if (!userId) return { success: false, error: 'User not authenticated' };
+
+      const message = await this.messageService.findById(data.messageId);
+      if (!message || message.receiverId !== userId) {
+        return { success: false, error: 'Message not found' };
+      }
+
+      await this.messageService.markAsRead(data.messageId, userId);
+
+      const payload = {
+        messageId: data.messageId,
+        conversationId: message.conversationId,
+        userId,
+      };
+      this.server.to(`user:${message.senderId}`).emit('message_read', payload);
+      this.server
+        .to(`conversation:${message.conversationId}`)
+        .emit('message_read', payload);
+
+      return { success: true };
+    } catch (error) {
+      this.logger.error(`❌ Error marking message as read: ${error.message}`);
+      return { success: false, error: error.message };
+    }
+  }
+
+  // NEW: Mark all messages in a conversation as read
+  // @SubscribeMessage('mark_conversation_read')
+  // async handleMarkConversationRead(
+  //   @MessageBody() data: { conversationId: string },
+  //   @ConnectedSocket() client: Socket,
+  // ) {
+  //   try {
+  //     const userId = this.userIdOf(client);
+  //     this.logger.log(`📚 User ${userId} marked conversation ${data.conversationId} as read`);
+  //
+  //     const count = await this.messageService.markConversationAsRead(
+  //       data.conversationId,
+  //       userId,
+  //     );
+  //
+  //     // Get conversation to find sender
+  //     const conversation = await this.conversationService.findById(data.conversationId);
+  //     const otherUserId = conversation.participantOneId === userId
+  //       ? conversation.participantTwoId
+  //       : conversation.participantOneId;
+  //
+  //     // Notify the other user that all messages were read
+  //     this.server.to(`user:${otherUserId}`).emit('conversation_read', {
+  //       conversationId: data.conversationId,
+  //       userId: userId,
+  //       count: count,
+  //     });
+  //
+  //     this.server.to(`conversation:${data.conversationId}`).emit('conversation_read', {
+  //       conversationId: data.conversationId,
+  //       userId: userId,
+  //       count: count,
+  //     });
+  //
+  //     // Also emit unread count update
+  //     const unreadCount = await this.messageService.getUnreadCount(userId);
+  //     this.server.to(`user:${userId}`).emit('unread_count_update', {
+  //       count: unreadCount,
+  //     });
+  //
+  //     return { success: true, count };
+  //   } catch (error) {
+  //     this.logger.error(`❌ Error marking conversation as read: ${error.message}`);
+  //     return { success: false, error: error.message };
+  //   }
+  // }
+
+  // chat/chat-gateway.ts (updated mark_conversation_read handler)
+  // @SubscribeMessage('mark_conversation_read')
+  // async handleMarkConversationRead(
+  //   @MessageBody() data: { conversationId: string },
+  //   @ConnectedSocket() client: Socket,
+  // ) {
+  //   try {
+  //     const userId = this.userIdOf(client);
+  //     this.logger.log(
+  //       `📚 User ${userId} marked conversation ${data.conversationId} as read`,
+  //     );
+  //
+  //     const count = await this.messageService.markConversationAsRead(
+  //       data.conversationId,
+  //       userId,
+  //     );
+  //
+  //     this.logger.log(`✅ Marked ${count} messages as read`);
+  //
+  //     // Get conversation to find sender
+  //     const conversation = await this.conversationService.findById(
+  //       data.conversationId,
+  //     );
+  //     const otherUserId =
+  //       conversation.participantOneId === userId
+  //         ? conversation.participantTwoId
+  //         : conversation.participantOneId;
+  //
+  //     // Notify the other user that all messages were read
+  //     this.server.to(`user:${otherUserId}`).emit('conversation_read', {
+  //       conversationId: data.conversationId,
+  //       userId: userId,
+  //       count: count,
+  //     });
+  //
+  //     this.server
+  //       .to(`conversation:${data.conversationId}`)
+  //       .emit('conversation_read', {
+  //         conversationId: data.conversationId,
+  //         userId: userId,
+  //         count: count,
+  //       });
+  //
+  //     // FIX: Emit unread count update to the current user (single source of truth)
+  //     const unreadCount = await this.messageService.getUnreadCount(userId);
+  //     this.logger.log(
+  //       `📊 Updated unread count for user ${userId}: ${unreadCount}`,
+  //     );
+  //     this.server.to(`user:${userId}`).emit('unread_count_update', {
+  //       count: unreadCount,
+  //     });
+  //
+  //     return { success: true, count };
+  //   } catch (error) {
+  //     this.logger.error(
+  //       `❌ Error marking conversation as read: ${error.message}`,
+  //     );
+  //     return { success: false, error: error.message };
+  //   }
+  // }
+
+  // chat/chat-gateway.ts (Updated mark_conversation_read handler)
+  @SubscribeMessage('mark_conversation_read')
+  async handleMarkConversationRead(
+    @MessageBody() data: { conversationId: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    try {
+      const userId = this.userIdOf(client);
+      this.logger.log(
+        `📚 User ${userId} marked conversation ${data.conversationId} as read`,
+      );
+
+      if (!userId) return { success: false, error: 'User not authenticated' };
+
+      // Get conversation to find other participant (must be a participant)
+      const conversation = await this.conversationService.findForParticipant(
+        data.conversationId,
+        userId,
+      );
+      const otherUserId =
+        conversation.participantOneId === userId
+          ? conversation.participantTwoId
+          : conversation.participantOneId;
+
+      // Mark all messages as read
+      const count = await this.messageService.markConversationAsRead(
+        data.conversationId,
+        userId,
+      );
+
+      this.logger.log(`✅ Marked ${count} messages as read`);
+
+      // Notify the other user that all messages were read
+      this.server.to(`user:${otherUserId}`).emit('conversation_read', {
+        conversationId: data.conversationId,
+        userId: userId,
+        count: count,
+      });
+
+      // Also emit to the conversation room
+      this.server
+        .to(`conversation:${data.conversationId}`)
+        .emit('conversation_read', {
+          conversationId: data.conversationId,
+          userId: userId,
+          count: count,
+        });
+
+      // FIX: Get the updated unread count and emit it to the current user
+      const unreadCount = await this.messageService.getUnreadCount(userId);
+      this.logger.log(
+        `📊 Updated unread count for user ${userId}: ${unreadCount}`,
+      );
+
+      // Emit to the user's personal room
+      this.server.to(`user:${userId}`).emit('unread_count_update', {
+        count: unreadCount,
+      });
+
+      // Also emit to the socket directly in case the user room isn't set up
+      client.emit('unread_count_update', {
+        count: unreadCount,
+      });
+
+      return { success: true, count, unreadCount };
+    } catch (error) {
+      this.logger.error(
+        `❌ Error marking conversation as read: ${error.message}`,
+      );
+      client.emit('error', { message: error.message });
+      return { success: false, error: error.message };
+    }
+  }
+
+  @SubscribeMessage('typing')
+  handleTyping(
+    @MessageBody() data: { conversationId: string; isTyping: boolean },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const userId = this.userIdOf(client);
+    this.logger.log(
+      `⌨️ User ${userId} ${data.isTyping ? 'started' : 'stopped'} typing`,
+    );
+
+    if (!client.rooms.has(`conversation:${data.conversationId}`)) return;
+
+    client.broadcast
+      .to(`conversation:${data.conversationId}`)
+      .emit('user_typing', {
+        userId,
+        isTyping: data.isTyping,
+      });
+  }
+
+  @SubscribeMessage('join_conversation')
+  async handleJoinConversation(
+    @MessageBody() data: { conversationId: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const userId = this.userIdOf(client);
+    if (!userId) return { success: false, error: 'User not authenticated' };
+
+    try {
+      await this.conversationService.findForParticipant(
+        data.conversationId,
+        userId,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `🚫 User ${userId} refused from conversation ${data.conversationId}: ${error.message}`,
+      );
+      client.emit('error', { message: error.message });
+      return { success: false, error: error.message };
+    }
+
+    this.logger.log(
+      `📥 Client ${client.id} (user ${userId}) joining conversation: ${data.conversationId}`,
+    );
+
+    client.join(`conversation:${data.conversationId}`);
+
+    if (!this.conversationRooms.has(data.conversationId)) {
+      this.conversationRooms.set(data.conversationId, new Set());
+    }
+    this.conversationRooms.get(data.conversationId)?.add(client.id);
+
+    client.emit('joined_conversation', {
+      conversationId: data.conversationId,
+      success: true,
+    });
+  }
+
+  @SubscribeMessage('leave_conversation')
+  handleLeaveConversation(
+    @MessageBody() data: { conversationId: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    this.logger.log(
+      `📤 Client ${client.id} leaving conversation: ${data.conversationId}`,
+    );
+    client.leave(`conversation:${data.conversationId}`);
+
+    const room = this.conversationRooms.get(data.conversationId);
+    if (room) {
+      room.delete(client.id);
+      if (room.size === 0) {
+        this.conversationRooms.delete(data.conversationId);
+      }
+    }
+
+    client.emit('left_conversation', {
+      conversationId: data.conversationId,
+      success: true,
+    });
+  }
+}

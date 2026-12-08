@@ -1,0 +1,552 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository, Not, In } from 'typeorm';
+import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'crypto';
+
+import {
+  Payment,
+  PaymentStatus,
+  PaymentChannel,
+  PaymentAllocation,
+  AllocationType,
+  BeneficiaryType,
+  PaymentEvent,
+  PaymentEventProcessingStatus,
+  PaymentEventSource,
+  LedgerEntry,
+  LedgerEntryType,
+  LedgerAccountCode,
+} from '@entities/payments';
+import { Booking, BookingStatus } from '@entities/booking/booking.entity';
+import { Property, PropertyStatus } from '@entities/property/property.entity';
+import { RentalConditions } from '@entities/property/rental-conditions.entity';
+import { Users } from '@database/entities';
+import { PaystackService } from '@/modules/providers/paystack/paystack.service';
+
+@Injectable()
+export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
+  constructor(
+    @InjectRepository(Payment)
+    private readonly paymentRepo: Repository<Payment>,
+    @InjectRepository(PaymentEvent)
+    private readonly eventRepo: Repository<PaymentEvent>,
+    @InjectRepository(LedgerEntry)
+    private readonly ledgerRepo: Repository<LedgerEntry>,
+    @InjectRepository(RentalConditions)
+    private readonly rentalConditionsRepo: Repository<RentalConditions>,
+    private readonly paystack: PaystackService,
+    private readonly dataSource: DataSource,
+    private readonly config: ConfigService,
+  ) {}
+
+  // ═════════════════════════════════════════════════════════════
+  // INITIALIZE
+  // ═════════════════════════════════════════════════════════════
+
+  async initializePayment(
+    bookingId: string,
+    user: Users,
+  ): Promise<{ authorizationUrl: string; reference: string }> {
+    const booking = await this.dataSource.getRepository(Booking).findOne({
+      where: { id: bookingId },
+      relations: ['property', 'property.landlord'],
+    });
+
+    if (!booking) throw new NotFoundException('Booking not found');
+    if (booking.userId !== user.id)
+      throw new ForbiddenException('You cannot pay for this booking');
+
+    // ── 1. Only CONFIRMED bookings can be paid ─────────────────
+    if (booking.status !== BookingStatus.CONFIRMED) {
+      throw new BadRequestException(
+        `Only confirmed bookings can be paid. This booking is ${booking.status}.`,
+      );
+    }
+
+    // ── 2. Payment window must be valid ────────────────────────
+    if (
+      booking.paymentWindowExpiresAt &&
+      new Date(booking.paymentWindowExpiresAt) < new Date()
+    ) {
+      throw new BadRequestException(
+        'Payment window has expired. Please rebook this property.',
+      );
+    }
+
+    // ── 3. This booking hasn't already been paid ───────────────
+    const existingSuccess = await this.paymentRepo.findOne({
+      where: { bookingId: booking.id, status: PaymentStatus.SUCCESS },
+    });
+    if (existingSuccess) {
+      throw new BadRequestException('This booking has already been paid');
+    }
+
+    // ── 4. NO OTHER booking for this property has been paid ────
+    const winningPayment = await this.paymentRepo
+      .createQueryBuilder('payment')
+      .innerJoin(Booking, 'booking', 'booking.id = payment.bookingId')
+      .where('booking.propertyId = :propertyId', {
+        propertyId: booking.propertyId,
+      })
+      .andWhere('payment.status = :status', {
+        status: PaymentStatus.SUCCESS,
+      })
+      .getOne();
+
+    if (winningPayment) {
+      this.logger.warn(
+        `Blocking initialize — property ${booking.propertyId} already paid (${winningPayment.reference})`,
+      );
+      throw new BadRequestException(
+        'This property has already been rented to another tenant.',
+      );
+    }
+
+    // ── 5. Reuse existing pending payment if valid ─────────────
+    const existingPending = await this.paymentRepo.findOne({
+      where: { bookingId: booking.id, status: PaymentStatus.PENDING },
+      order: { createdAt: 'DESC' },
+    });
+    if (existingPending?.authorizationUrl) {
+      return {
+        authorizationUrl: existingPending.authorizationUrl,
+        reference: existingPending.reference,
+      };
+    }
+    if (existingPending) {
+      existingPending.status = PaymentStatus.FAILED;
+      existingPending.failureReason = 'Superseded by new attempt';
+      await this.paymentRepo.save(existingPending);
+    }
+
+    // ── 6. Create payment record ───────────────────────────────
+    const breakdown = await this.calculateBookingBreakdown(booking);
+    const totalKobo = breakdown.total;
+    const reference = `TC_${randomUUID()
+      .replace(/-/g, '')
+      .slice(0, 20)
+      .toUpperCase()}`;
+
+    const payment = this.paymentRepo.create({
+      bookingId: booking.id,
+      tenantId: user.id,
+      reference,
+      amountKobo: totalKobo,
+      currency: booking.property.currency || 'NGN',
+      status: PaymentStatus.PENDING,
+      channel: PaymentChannel.UNKNOWN,
+      attempts: 1,
+      allocations: [
+        {
+          bookingId: booking.id,
+          type: AllocationType.RENT,
+          amountKobo: breakdown.rentKobo + breakdown.additionalFeesKobo,
+          beneficiaryType: BeneficiaryType.LANDLORD,
+          beneficiaryId: booking.property.landlordId,
+        },
+        {
+          bookingId: booking.id,
+          type: AllocationType.COMMISSION,
+          amountKobo: breakdown.commissionKobo,
+          beneficiaryType: BeneficiaryType.TU_CASA,
+        },
+      ],
+    });
+    await this.paymentRepo.save(payment);
+
+    // ── 7. Call Paystack ───────────────────────────────────────
+    try {
+      const frontendUrl =
+        this.config.get<string>('FRONTEND_URL') || 'http://localhost:3000';
+
+      const init = await this.paystack.initialize({
+        email: user.email,
+        amountKobo: totalKobo,
+        currency: payment.currency,
+        reference,
+        callbackUrl: `${frontendUrl}/tenant/payment/callback`,
+        metadata: {
+          bookingId: booking.id,
+          paymentId: payment.id,
+          tenantId: user.id,
+        },
+      });
+
+      payment.authorizationUrl = init.authorizationUrl;
+      await this.paymentRepo.save(payment);
+
+      this.logger.log(
+        `Payment ${reference} initialized for booking ${booking.bookingReference}`,
+      );
+      return { authorizationUrl: init.authorizationUrl, reference };
+    } catch (err) {
+      payment.status = PaymentStatus.FAILED;
+      payment.failureReason = err.message;
+      await this.paymentRepo.save(payment);
+      throw new BadRequestException('Failed to initialize payment');
+    }
+  }
+
+  // ═════════════════════════════════════════════════════════════
+  // VERIFY + CONFIRM — race condition arbiter
+  // ═════════════════════════════════════════════════════════════
+
+  async verifyAndConfirm(
+    reference: string,
+    source: PaymentEventSource,
+  ): Promise<{ status: string; paymentId?: string; reason?: string }> {
+    const payment = await this.paymentRepo.findOne({ where: { reference } });
+    if (!payment) throw new NotFoundException('Payment reference not found');
+
+    if (payment.status === PaymentStatus.SUCCESS) {
+      this.logger.log(
+        `Payment ${reference} already SUCCESS, skipping re-processing`,
+      );
+      return { status: 'already_processed', paymentId: payment.id };
+    }
+
+    let verifyResult;
+    try {
+      verifyResult = await this.paystack.verify(reference);
+    } catch (err) {
+      this.logger.error(
+        `Paystack verify failed for ${reference}: ${err.message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Unable to verify payment with Paystack. Please try again.',
+      );
+    }
+
+    await this.recordPaymentEvent({
+      paymentId: payment.id,
+      eventKey: `${source}_${verifyResult.transactionId}`,
+      eventType: `verify.${verifyResult.status}`,
+      source,
+      payload: verifyResult.gatewayResponse,
+      signatureValid: true,
+    });
+
+    if (verifyResult.status !== 'success') {
+      if (verifyResult.status === 'failed') {
+        payment.status = PaymentStatus.FAILED;
+        payment.failureReason = 'Paystack reported failure';
+        await this.paymentRepo.save(payment);
+      }
+      return { status: verifyResult.status, paymentId: payment.id };
+    }
+
+    if (verifyResult.amountKobo !== Number(payment.amountKobo)) {
+      payment.status = PaymentStatus.REQUIRES_REVIEW;
+      payment.failureReason = `Amount mismatch: expected ${payment.amountKobo}, got ${verifyResult.amountKobo}`;
+      await this.paymentRepo.save(payment);
+      throw new BadRequestException(
+        'Payment amount mismatch — flagged for review',
+      );
+    }
+
+    if (verifyResult.currency !== payment.currency) {
+      payment.status = PaymentStatus.REQUIRES_REVIEW;
+      payment.failureReason = `Currency mismatch: expected ${payment.currency}, got ${verifyResult.currency}`;
+      await this.paymentRepo.save(payment);
+      throw new BadRequestException(
+        'Payment currency mismatch — flagged for review',
+      );
+    }
+
+    // ── Atomic winner determination ────────────────────────────
+    let outcome: { won: boolean; reason?: string } = { won: false };
+
+    await this.dataSource.transaction(async (manager) => {
+      const booking = await manager.findOne(Booking, {
+        where: { id: payment.bookingId },
+      });
+      if (!booking) throw new NotFoundException('Booking not found');
+
+      // Lock property row — serializes concurrent verifications
+      const lockedProperty = await manager.findOne(Property, {
+        where: { id: booking.propertyId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!lockedProperty) throw new NotFoundException('Property not found');
+
+      if (lockedProperty.status === PropertyStatus.RENTED) {
+        const winner = await manager.findOne(Booking, {
+          where: {
+            propertyId: booking.propertyId,
+            status: BookingStatus.COMPLETED,
+            id: Not(booking.id),
+          },
+        });
+        outcome = {
+          won: false,
+          reason: `Property already rented to ${
+            winner?.bookingReference || 'another tenant'
+          }`,
+        };
+        return;
+      }
+
+      const lockedPayment = await manager.findOne(Payment, {
+        where: { id: payment.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!lockedPayment) throw new NotFoundException('Payment not found');
+      if (lockedPayment.status === PaymentStatus.SUCCESS) {
+        outcome = { won: true };
+        return;
+      }
+
+      const allocations = await manager.find(PaymentAllocation, {
+        where: { paymentId: lockedPayment.id },
+      });
+      lockedPayment.allocations = allocations;
+
+      // ── WIN PATH ──────────────────────────────────────────
+      lockedPayment.status = PaymentStatus.SUCCESS;
+      lockedPayment.paystackReference = verifyResult.transactionId;
+      lockedPayment.paidAt = verifyResult.paidAt || new Date();
+      lockedPayment.channel = this.mapChannel(verifyResult.channel);
+      lockedPayment.gatewayResponse = verifyResult.gatewayResponse;
+      await manager.save(lockedPayment);
+
+      await manager.update(Booking, booking.id, {
+        status: BookingStatus.COMPLETED,
+        confirmedAt: booking.confirmedAt || new Date(),
+        completedAt: new Date(),
+        paymentWindowExpiresAt: null,
+      });
+
+      await manager.update(Property, booking.propertyId, {
+        status: PropertyStatus.RENTED,
+      });
+
+      // Cancel all other CONFIRMED/PENDING bookings for this property
+      const losers = await manager.find(Booking, {
+        where: {
+          propertyId: booking.propertyId,
+          id: Not(booking.id),
+          status: In([BookingStatus.CONFIRMED, BookingStatus.PENDING]),
+        },
+      });
+      for (const loser of losers) {
+        loser.status = BookingStatus.CANCELLED;
+        loser.cancelledAt = new Date();
+        loser.cancellationReason = 'Property has been rented to another tenant';
+      }
+      if (losers.length > 0) {
+        await manager.save(losers);
+        this.logger.log(
+          `Cancelled ${losers.length} losing booking(s) for property ${booking.propertyId}`,
+        );
+      }
+
+      await this.writeLedgerEntries(manager, lockedPayment);
+      outcome = { won: true };
+    });
+
+    // ── WIN: return success ────────────────────────────────────
+    if (outcome.won) {
+      this.logger.log(`Payment ${reference} confirmed SUCCESS — WON`);
+      return { status: 'success', paymentId: payment.id };
+    }
+
+    // ── LOSE: payment succeeded at Paystack, needs refund ──────
+    this.logger.warn(
+      `Payment ${reference} LOST — ${outcome.reason}. Queued for refund.`,
+    );
+
+    payment.status = PaymentStatus.REQUIRES_REVIEW;
+    payment.paystackReference = verifyResult.transactionId;
+    payment.paidAt = verifyResult.paidAt || new Date();
+    payment.failureReason = `Lost race: ${outcome.reason}. Refund required.`;
+    await this.paymentRepo.save(payment);
+
+    await this.dataSource.getRepository(Booking).update(payment.bookingId, {
+      status: BookingStatus.CANCELLED,
+      cancelledAt: new Date(),
+      cancellationReason: outcome.reason || 'Property rented to another tenant',
+    });
+
+    return {
+      status: 'lost_race',
+      paymentId: payment.id,
+      reason: outcome.reason,
+    };
+  }
+
+  // ═════════════════════════════════════════════════════════════
+  // HELPERS
+  // ═════════════════════════════════════════════════════════════
+
+  private async calculateBookingBreakdown(booking: Booking): Promise<{
+    rentKobo: number;
+    commissionKobo: number;
+    additionalFeesKobo: number;
+    total: number;
+  }> {
+    const property = booking.property;
+    if (!property?.price)
+      throw new BadRequestException('Property price is not set');
+
+    const rentKobo = Math.round(Number(property.price) * 100);
+    const commissionKobo = Math.round(rentKobo * 0.1);
+
+    const rentalConditions = await this.rentalConditionsRepo.findOne({
+      where: { propertyId: property.id },
+      relations: ['customFees'],
+    });
+
+    let additionalFeesKobo = 0;
+    if (rentalConditions) {
+      if (
+        rentalConditions.hasDamageFee &&
+        rentalConditions.damageType === 'non_refundable' &&
+        rentalConditions.damageFee
+      )
+        additionalFeesKobo += Math.round(
+          Number(rentalConditions.damageFee) * 100,
+        );
+
+      if (
+        rentalConditions.hasMiscellaneousFee &&
+        rentalConditions.miscellaneousType === 'separate' &&
+        rentalConditions.miscellaneousFee
+      )
+        additionalFeesKobo += Math.round(
+          Number(rentalConditions.miscellaneousFee) * 100,
+        );
+
+      if (rentalConditions.customFees && rentalConditions.customFees.length > 0)
+        for (const fee of rentalConditions.customFees)
+          if (fee.type === 'separate' && fee.amount)
+            additionalFeesKobo += Math.round(Number(fee.amount) * 100);
+
+      if (
+        rentalConditions.electricityType === 'separate' &&
+        rentalConditions.electricityFee
+      )
+        additionalFeesKobo += Math.round(
+          Number(rentalConditions.electricityFee) * 100,
+        );
+
+      if (
+        rentalConditions.waterType === 'separate' &&
+        rentalConditions.waterFee
+      )
+        additionalFeesKobo += Math.round(
+          Number(rentalConditions.waterFee) * 100,
+        );
+
+      if (
+        rentalConditions.wasteDisposalType === 'separate' &&
+        rentalConditions.wasteDisposalFee
+      )
+        additionalFeesKobo += Math.round(
+          Number(rentalConditions.wasteDisposalFee) * 100,
+        );
+
+      if (
+        rentalConditions.internetType === 'separate' &&
+        rentalConditions.internetFee
+      )
+        additionalFeesKobo += Math.round(
+          Number(rentalConditions.internetFee) * 100,
+        );
+    }
+
+    return {
+      rentKobo,
+      commissionKobo,
+      additionalFeesKobo,
+      total: rentKobo + commissionKobo + additionalFeesKobo,
+    };
+  }
+
+  private async writeLedgerEntries(
+    manager: any,
+    payment: Payment,
+  ): Promise<void> {
+    await manager.insert(LedgerEntry, {
+      bookingId: payment.bookingId,
+      paymentId: payment.id,
+      accountCode: LedgerAccountCode.PAYSTACK_CLEARING,
+      entryType: LedgerEntryType.DEBIT,
+      amountKobo: payment.amountKobo,
+      description: `Payment received for booking ${payment.bookingId}`,
+    });
+
+    const accountFor = (type: AllocationType): LedgerAccountCode => {
+      switch (type) {
+        case AllocationType.RENT:
+          return LedgerAccountCode.LANDLORD_PAYABLE;
+        case AllocationType.AGREEMENT_FEE:
+          return LedgerAccountCode.AGREEMENT_FEE_PAYABLE;
+        case AllocationType.CAUTION_FEE:
+          return LedgerAccountCode.CAUTION_DEPOSIT_LIABILITY;
+        case AllocationType.COMMISSION:
+          return LedgerAccountCode.TU_CASA_COMMISSION_REVENUE;
+      }
+    };
+
+    for (const alloc of payment.allocations) {
+      if (alloc.amountKobo > 0) {
+        await manager.insert(LedgerEntry, {
+          bookingId: payment.bookingId,
+          paymentId: payment.id,
+          accountCode: accountFor(alloc.type),
+          entryType: LedgerEntryType.CREDIT,
+          amountKobo: alloc.amountKobo,
+          description: `${alloc.type} allocation for booking ${payment.bookingId}`,
+        });
+      }
+    }
+  }
+
+  private async recordPaymentEvent(params: {
+    paymentId: string | null;
+    eventKey: string;
+    eventType: string;
+    source: PaymentEventSource;
+    payload: Record<string, any>;
+    signatureValid: boolean;
+  }): Promise<void> {
+    const existing = await this.eventRepo.findOne({
+      where: { eventKey: params.eventKey },
+    });
+    if (existing) return;
+
+    await this.eventRepo.save(
+      this.eventRepo.create({
+        paymentId: params.paymentId || undefined,
+        eventKey: params.eventKey,
+        eventType: params.eventType,
+        source: params.source,
+        payload: params.payload,
+        signatureValid: params.signatureValid,
+        processingStatus: PaymentEventProcessingStatus.PROCESSED,
+        processedAt: new Date(),
+      }),
+    );
+  }
+
+  private mapChannel(channel: string): PaymentChannel {
+    const map: Record<string, PaymentChannel> = {
+      card: PaymentChannel.CARD,
+      bank: PaymentChannel.BANK,
+      ussd: PaymentChannel.USSD,
+      qr: PaymentChannel.QR,
+      mobile_money: PaymentChannel.MOBILE_MONEY,
+    };
+    return map[channel] || PaymentChannel.UNKNOWN;
+  }
+}

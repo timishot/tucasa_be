@@ -1,0 +1,210 @@
+// common/dto/property.dto.ts
+import {
+  IsEnum,
+  IsOptional,
+  IsString,
+  IsNumber,
+  IsUUID,
+  IsDecimal,
+  IsArray,
+  IsNotEmpty,
+} from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  PropertyStatus,
+  PropertyType,
+  ListingType,
+} from '@entities/property/property.entity';
+import { SpaceOverviewResponseDto } from './space-overview.dto';
+import { AreaResponseDto } from './area.dto';
+import { AmenitiesResponseDto } from './amenities.dto';
+import { RentalConditionsResponseDto } from './rental-conditions.dto';
+import { RulesPreferencesResponseDto } from './rules-preferences.dto';
+import { MediaResponseDto } from './media.dto';
+
+export class CreatePropertyDto {
+  @ApiProperty({
+    example: '123e4567-e89b-12d3-a456-426614174000',
+    description: 'Landlord ID',
+  })
+  @IsUUID()
+  @IsNotEmpty()
+  landlordId: string;
+
+
+  @IsOptional()
+  @IsEnum(PropertyStatus)
+  status?: PropertyStatus;
+
+  @ApiPropertyOptional({ example: 'Lagos' })
+  @IsOptional()
+  @IsString()
+  lga?: string;
+
+  @ApiPropertyOptional({ example: 'Lagos' })
+  @IsOptional()
+  @IsString()
+  state?: string;
+
+  @ApiPropertyOptional({ example: 'Nigeria' })
+  @IsOptional()
+  @IsString()
+  country?: string;
+
+  @ApiPropertyOptional({ example: '123 Main Street' })
+  @IsOptional()
+  @IsString()
+  address?: string;
+
+  @ApiPropertyOptional({ example: 'Victoria Island' })
+  @IsOptional()
+  @IsString()
+  street?: string;
+
+  @ApiPropertyOptional({ example: '100001' })
+  @IsOptional()
+  @IsString()
+  zipCode?: string;
+
+  @ApiPropertyOptional({ enum: PropertyType })
+  @IsOptional()
+  @IsEnum(PropertyType)
+  propertyType?: PropertyType;
+
+  @ApiPropertyOptional({ enum: ListingType })
+  @IsOptional()
+  @IsEnum(ListingType)
+  listingType?: ListingType;
+
+  @ApiPropertyOptional({ example: 1500000 })
+  @IsOptional()
+  @IsNumber()
+  price?: number;
+
+  @ApiPropertyOptional({ example: 'NGN' })
+  @IsOptional()
+  @IsString()
+  currency?: string;
+
+  @ApiPropertyOptional({ example: 12, description: 'Rental period in months' })
+  @IsOptional()
+  @IsNumber()
+  period?: number;
+}
+
+export class UpdatePropertyDto {
+
+  @IsOptional()
+  @IsEnum(PropertyStatus)
+  status?: PropertyStatus;
+
+  @ApiPropertyOptional({ example: 'Lagos' })
+  @IsOptional()
+  @IsString()
+  lga?: string;
+
+  @ApiPropertyOptional({ example: 'Lagos' })
+  @IsOptional()
+  @IsString()
+  state?: string;
+
+  @ApiPropertyOptional({ example: 'Nigeria' })
+  @IsOptional()
+  @IsString()
+  country?: string;
+
+  @ApiPropertyOptional({ example: '123 Main Street' })
+  @IsOptional()
+  @IsString()
+  address?: string;
+
+  @ApiPropertyOptional({ enum: PropertyType })
+  @IsOptional()
+  @IsEnum(PropertyType)
+  propertyType?: PropertyType;
+
+  @ApiPropertyOptional({ enum: ListingType })
+  @IsOptional()
+  @IsEnum(ListingType)
+  listingType?: ListingType;
+
+  @ApiPropertyOptional({ example: 1500000 })
+  @IsOptional()
+  @IsNumber()
+  price?: number;
+
+  @ApiPropertyOptional({ example: 'NGN' })
+  @IsOptional()
+  @IsString()
+  currency?: string;
+
+  @ApiPropertyOptional({ example: 12 })
+  @IsOptional()
+  @IsNumber()
+  period?: number;
+}
+
+export class PropertyResponseDto {
+  @ApiProperty()
+  id: string;
+
+  @ApiProperty()
+  landlordId: string;
+
+  @ApiProperty({ enum: PropertyStatus })
+  status: PropertyStatus;
+
+  @ApiProperty({ nullable: true })
+  lga: string;
+
+  @ApiProperty({ nullable: true })
+  state: string;
+
+  @ApiProperty({ nullable: true })
+  country: string;
+
+  @ApiProperty({ nullable: true })
+  address: string;
+
+  @ApiProperty({ enum: PropertyType, nullable: true })
+  propertyType: PropertyType;
+
+  @ApiProperty({ enum: ListingType, nullable: true })
+  listingType: ListingType;
+
+  @ApiProperty({ nullable: true })
+  price: number;
+
+  @ApiProperty({ nullable: true })
+  currency: string;
+
+  @ApiProperty({ nullable: true })
+  period: number;
+
+  @ApiProperty({ nullable: true })
+  verifiedAt: Date;
+
+  @ApiProperty()
+  createdAt: Date;
+
+  @ApiProperty()
+  updatedAt: Date;
+
+  @ApiProperty({ type: SpaceOverviewResponseDto, nullable: true })
+  spaceOverview?: SpaceOverviewResponseDto;
+
+  @ApiProperty({ type: AreaResponseDto, nullable: true })
+  area?: AreaResponseDto;
+
+  @ApiProperty({ type: AmenitiesResponseDto, nullable: true })
+  amenities?: AmenitiesResponseDto;
+
+  @ApiProperty({ type: RentalConditionsResponseDto, nullable: true })
+  rentalConditions?: RentalConditionsResponseDto;
+
+  @ApiProperty({ type: RulesPreferencesResponseDto, nullable: true })
+  rulesPreferences?: RulesPreferencesResponseDto;
+
+  @ApiProperty({ type: MediaResponseDto, nullable: true })
+  media?: MediaResponseDto;
+}

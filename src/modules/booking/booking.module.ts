@@ -1,0 +1,24 @@
+// modules/bookings/booking.module.ts
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+
+import { Booking } from '@entities/booking/booking.entity';
+import { Property } from '@entities/property/property.entity';
+import { Users } from '@database/entities';
+import { PropertiesModule } from '@/modules/properties/properties.module';
+import { LandlordsModule } from '@/modules/landords/landlords.module';
+import { BookingsController } from '@/modules/booking/booking.controller';
+import { BookingsService } from '@/modules/booking/booking.service';
+import { BookingExpiryService } from '@/modules/booking/booking-expiry.service';
+
+@Module({
+  imports: [
+    TypeOrmModule.forFeature([Booking, Property, Users]),
+    PropertiesModule,
+    LandlordsModule,
+  ],
+  controllers: [BookingsController],
+  providers: [BookingsService, BookingExpiryService],
+  exports: [BookingsService],
+})
+export class BookingModule {}

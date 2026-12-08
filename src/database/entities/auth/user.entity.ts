@@ -7,12 +7,9 @@ import {
   Unique,
   UpdateDateColumn,
 } from 'typeorm';
+import { Role } from '@/common/enums/role.enum';
 
-// export enum Plan {
-//   FREE = 'free',
-//   SOLO = 'solo',
-//   SQUAD = 'squad',
-// }
+export { Role };
 
 @Entity('user')
 @Unique(['email'])
@@ -44,20 +41,28 @@ export class Users {
   @Column({ default: '' })
   image: string;
 
-  @Column()
+  @Column( {nullable:true} )
   name: string;
 
-  @Column()
-  role: string;
+  // Managed by better-auth's admin plugin. Stored as varchar (not a PG enum)
+  // so better-auth can write it directly.
+  @Column({ type: 'varchar', default: Role.TENANT })
+  role: Role;
 
-  // @Column({ type: 'enum', enum: Plan, default: Plan.FREE })
-  // plan: Plan;
+
+
+  @Column({ nullable: true })
+  dateOfBirth: Date;
+
+
 
   @Column({ default: false })
   banned: boolean;
 
   @Column({ nullable: true })
   phoneNumber: string;
+
+
 
   @Column({ default: false })
   phoneNumberVerified: boolean;

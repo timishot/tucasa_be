@@ -1,0 +1,192 @@
+import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
+import { ConfigService } from '@nestjs/config';
+import * as crypto from 'crypto';
+
+import {
+  Payment,
+  PaymentEvent,
+  PaymentEventProcessingStatus,
+  PaymentEventSource,
+  PaymentStatus,
+} from '@entities/payments';
+import { PaymentsService } from '@/modules/payments/payments.service';
+
+@Injectable()
+export class PaystackWebhookService {
+  private readonly logger = new Logger(PaystackWebhookService.name);
+
+  constructor(
+    @InjectRepository(PaymentEvent)
+    private readonly eventRepo: Repository<PaymentEvent>,
+    @InjectRepository(Payment)
+    private readonly paymentRepo: Repository<Payment>,
+    private readonly paymentsService: PaymentsService,
+    private readonly config: ConfigService,
+  ) {}
+
+  verifySignature(rawBody: Buffer, signature: string): boolean {
+    const secret = this.config.get<string>('PAYSTACK_SECRET_KEY');
+    if (!secret) {
+      this.logger.error('PAYSTACK_SECRET_KEY missing — cannot verify webhooks');
+      return false;
+    }
+
+    const hash = crypto
+      .createHmac('sha512', secret)
+      .update(rawBody)
+      .digest('hex');
+
+    // Timing-safe comparison
+    try {
+      return crypto.timingSafeEqual(
+        Buffer.from(hash, 'hex'),
+        Buffer.from(signature, 'hex'),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async processEvent(payload: any, signature: string): Promise<void> {
+    const eventType = payload.event as string;
+    const data = payload.data || {};
+    const transactionId = data.id ? String(data.id) : data.reference;
+    const eventKey = `${eventType}_${transactionId}`;
+
+    // Idempotency: skip events already handled (or being handled right now);
+    // reprocess events whose earlier attempt failed or got stuck in PENDING
+    // (e.g. the process died mid-way).
+    let event = await this.eventRepo.findOne({ where: { eventKey } });
+
+    const STALE_PENDING_MS = 10 * 60 * 1000;
+    const isRetryable =
+      event?.processingStatus === PaymentEventProcessingStatus.FAILED ||
+      (event?.processingStatus === PaymentEventProcessingStatus.PENDING &&
+        Date.now() - new Date(event.createdAt).getTime() > STALE_PENDING_MS);
+
+    if (event && !isRetryable) {
+      this.logger.log(
+        `Webhook event ${eventKey} already ${event.processingStatus.toLowerCase()}, skipping`,
+      );
+      return;
+    }
+
+    if (!event) {
+      try {
+        event = await this.eventRepo.save(
+          this.eventRepo.create({
+            eventKey,
+            eventType,
+            source: PaymentEventSource.WEBHOOK,
+            payload,
+            signature,
+            signatureValid: true,
+            processingStatus: PaymentEventProcessingStatus.PENDING,
+          }),
+        );
+      } catch (err) {
+        // A concurrent delivery of the same event inserted it first.
+        if (
+          err instanceof QueryFailedError &&
+          (err as any).driverError?.code === '23505'
+        ) {
+          this.logger.log(
+            `Webhook event ${eventKey} is being processed concurrently, skipping`,
+          );
+          return;
+        }
+        throw err;
+      }
+    } else {
+      this.logger.log(
+        `Retrying webhook event ${eventKey} (attempt ${event.retryCount + 1})`,
+      );
+      event.processingStatus = PaymentEventProcessingStatus.PENDING;
+      event.processingError = null as any;
+      await this.eventRepo.save(event);
+    }
+
+    try {
+      switch (eventType) {
+        case 'charge.success': {
+          const reference = data.reference;
+          await this.paymentsService.verifyAndConfirm(
+            reference,
+            PaymentEventSource.WEBHOOK,
+          );
+          break;
+        }
+        // Other events handled in later phases:
+        // case 'transfer.success': ...
+        // case 'refund.processed': ...
+        // In PaystackWebhookService.processEvent, add cases:
+        case 'refund.processed': {
+          const refundData = payload.data;
+          const transactionId = String(
+            refundData.transaction?.id || refundData.transaction,
+          );
+
+          this.logger.log(`Refund processed for transaction ${transactionId}`);
+
+          // Find the payment by paystackReference
+          const payment = await this.paymentRepo.findOne({
+            where: { paystackReference: transactionId },
+          });
+
+          if (payment) {
+            payment.status = PaymentStatus.REVERSED;
+            payment.failureReason = `Refund confirmed by Paystack at ${new Date().toISOString()}`;
+            await this.paymentRepo.save(payment);
+          }
+          break;
+        }
+
+        case 'refund.failed': {
+          const refundData = payload.data;
+          const transactionId = String(
+            refundData.transaction?.id || refundData.transaction,
+          );
+
+          this.logger.error(`Refund FAILED for transaction ${transactionId}`);
+
+          const payment = await this.paymentRepo.findOne({
+            where: { paystackReference: transactionId },
+          });
+
+          if (payment) {
+            payment.status = PaymentStatus.REQUIRES_REVIEW;
+            payment.failureReason = `Paystack refund failed: ${refundData.reason || 'unknown'}`;
+            await this.paymentRepo.save(payment);
+          }
+          break;
+        }
+
+        default:
+          this.logger.log(`Webhook event ${eventType} not handled yet`);
+      }
+
+      event.processingStatus = PaymentEventProcessingStatus.PROCESSED;
+      event.processedAt = new Date();
+      await this.eventRepo.save(event);
+    } catch (err) {
+      event.processingStatus = PaymentEventProcessingStatus.FAILED;
+      event.processingError = err.message;
+      event.retryCount += 1;
+      await this.eventRepo.save(event);
+
+      // 4xx business outcomes (amount mismatch, unknown reference, ...) won't
+      // change on retry: record them and acknowledge. Anything else (Paystack
+      // unreachable, DB error) is rethrown so Paystack redelivers the event.
+      if (err instanceof HttpException && err.getStatus() < 500) {
+        this.logger.warn(`Webhook event ${eventKey} rejected: ${err.message}`);
+        return;
+      }
+      this.logger.error(
+        `Webhook event ${eventKey} failed, will be retried: ${err.message}`,
+      );
+      throw err;
+    }
+  }
+}

@@ -1,0 +1,28 @@
+services:
+  reverse-proxy:
+    image: traefik:v3.0
+    ports:
+      - "8080:8080" # Traefik dashboard
+      - "80:80"     # HTTP traffic
+      - "443:443"   # HTTPS traffic
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./.config/traefik.yaml:/etc/traefik/traefik.yaml:ro
+      - ./.logs/traefik.log:/var/log/traefik.log
+      - ./.logs/access.log:/var/log/access.log
+      - ./letsencrypt:/letsencrypt
+    networks:
+      - proxy
+    deploy:
+      mode: replicated
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+      placement:
+        constraints:
+          - node.role == manager
+
+networks:
+  proxy:
+    driver: overlay
+    attachable: true

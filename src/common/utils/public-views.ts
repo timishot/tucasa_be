@@ -1,0 +1,49 @@
+// Public projections of user-related records.
+//
+// Several endpoints return entities with their `user` relation loaded. The
+// full user row holds private data (email, phone, date of birth, ban state),
+// so anyone who is not an admin or the record's owner gets these subsets.
+
+/** Fields of a user that any signed-in user may see. */
+export function toPublicUser<
+  T extends {
+    id: string;
+    firstName?: string | null;
+    lastName?: string | null;
+    name?: string | null;
+    image?: string | null;
+    role?: string | null;
+  },
+>(user: T | null | undefined) {
+  if (!user) return user ?? null;
+  return {
+    id: user.id,
+    firstName: user.firstName ?? null,
+    lastName: user.lastName ?? null,
+    name: user.name ?? null,
+    image: user.image ?? null,
+    role: user.role ?? null,
+  };
+}
+
+/** Fields of a landlord profile that any signed-in user may see. */
+export function toPublicLandlord(landlord: any) {
+  if (!landlord) return landlord ?? null;
+  return {
+    id: landlord.id,
+    userId: landlord.userId,
+    type: landlord.type,
+    status: landlord.status,
+    verifiedAt: landlord.verifiedAt ?? null,
+    createdAt: landlord.createdAt,
+    ...(landlord.user !== undefined
+      ? { user: toPublicUser(landlord.user) }
+      : {}),
+  };
+}
+
+/** A property with its landlord reduced to the public view. */
+export function toPublicProperty<T extends { landlord?: any }>(property: T): T {
+  if (!property || property.landlord === undefined) return property;
+  return { ...property, landlord: toPublicLandlord(property.landlord) };
+}

@@ -2,7 +2,7 @@
 import { Module } from '@nestjs/common';
 import { RulesPreferencesController } from './rules-preferences.controller';
 import { RulesPreferencesService } from './rules-preferences.service';
-import { DatabaseModule } from '@/database/database.module';
+import { DatabaseModule } from '@database/database.module';
 
 @Module({
   imports: [DatabaseModule],
