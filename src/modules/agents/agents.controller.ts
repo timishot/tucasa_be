@@ -23,6 +23,8 @@ import {
   CreateAssignmentDto,
   CreateTucasaAgentDto,
   DeclineRequestDto,
+  InviteAgentDto,
+  UpdateAssignmentDto,
   UpdateAgentDto,
 } from '@/common/dto/agent.dto';
 import { AgentsService } from './agents.service';
@@ -92,6 +94,45 @@ export class AgentAssignmentsController {
   @ApiOperation({ summary: 'Assign a TuCasa agent to a landlord (Admin only)' })
   create(@Body() dto: CreateAssignmentDto, @CurrentUser() user: Users) {
     return this.agents.assignTucasaAgent(dto, user.id);
+  }
+
+  @Get('invites')
+  @Roles([ROLE.TENANT, ROLE.AGENT])
+  @ApiOperation({ summary: "Invitations waiting for the signed-in person's answer" })
+  invites(@CurrentUser() user: Users) {
+    return this.agents.listMyInvites(user.id);
+  }
+
+  @Post('invite')
+  @Roles([ROLE.LANDLORD])
+  @ApiOperation({ summary: 'Invite your own agent by email (Landlord)' })
+  invite(@Body() dto: InviteAgentDto, @CurrentUser() user: Users) {
+    return this.agents.inviteAgent(user.id, dto);
+  }
+
+  @Patch(':id')
+  @Roles([ROLE.LANDLORD])
+  @ApiOperation({ summary: "Change an agent's permissions, properties or share (Landlord)" })
+  updateMine(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateAssignmentDto,
+    @CurrentUser() user: Users,
+  ) {
+    return this.agents.updateMyAssignment(id, user.id, dto);
+  }
+
+  @Post(':id/accept')
+  @Roles([ROLE.TENANT, ROLE.AGENT])
+  @ApiOperation({ summary: 'Accept an agent invitation' })
+  accept(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
+    return this.agents.acceptInvite(id, user);
+  }
+
+  @Post(':id/decline')
+  @Roles([ROLE.TENANT, ROLE.AGENT])
+  @ApiOperation({ summary: 'Decline an agent invitation' })
+  decline(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
+    return this.agents.declineInvite(id, user.id);
   }
 
   @Post(':id/end')

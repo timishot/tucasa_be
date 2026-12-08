@@ -71,6 +71,30 @@ export class MailService {
     }
   }
 
+  /** A landlord invited this person to be their agent on TuCasa. */
+  async sendAgentInviteEmail(
+    to: string,
+    landlordName: string,
+    commissionPct: number,
+    acceptUrl: string,
+  ): Promise<void> {
+    const from = this.configService.get<string>('mail.from', 'noreply@tucasa.me');
+    const html = `
+      <h4>Hello,</h4>
+      <p>${escapeHtml(landlordName)} has invited you to be their agent on Tu Casa,
+      earning ${commissionPct}% of the rent on the bookings you manage.</p>
+      <p><a href="${acceptUrl}">See the invitation</a></p>
+      <p>Sign in with this email address to accept or decline it.</p>
+      <p>Best regards,<br>Tu Casa</p>
+    `;
+    await this.sendWithRetry({
+      to,
+      from,
+      subject: `${landlordName} invited you to be their agent on Tu Casa`,
+      html,
+    });
+  }
+
   async sendPasswordResetEmail(
     to: string,
     resetUrl: string,
@@ -147,4 +171,10 @@ export class MailService {
       throw error;
     }
   }
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string,
+  );
 }

@@ -4,6 +4,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -34,8 +35,12 @@ import {
   CreateAgentRequestDto,
   CreateAssignmentDto,
   CreateTucasaAgentDto,
+  InviteAgentDto,
   UpdateAgentDto,
+  UpdateAssignmentDto,
 } from '@/common/dto/agent.dto';
+import { MailService } from '@/modules/mail/mail.service';
+import { getAllowedOrigins } from '@/config/origins.config';
 
 /** User fields safe to show other parties (no auth or ban details). */
 export type PublicUser = Pick<
@@ -58,6 +63,8 @@ const toPublicUser = (user?: Users | null): PublicUser | null =>
 
 @Injectable()
 export class AgentsService {
+  private readonly logger = new Logger(AgentsService.name);
+
   constructor(
     @InjectRepository(AgentProfile)
     private readonly agentRepo: Repository<AgentProfile>,
@@ -70,6 +77,7 @@ export class AgentsService {
     @InjectRepository(Users)
     private readonly userRepo: Repository<Users>,
     private readonly dataSource: DataSource,
+    private readonly mail: MailService,
   ) {}
 
   // ─── Views ─────────────────────────────────────────────────
@@ -389,5 +397,167 @@ export class AgentsService {
     }
     request.status = AgentRequestStatus.CANCELLED;
     return this.requestView(await this.requestRepo.save(request));
+  }
+
+  // ─── Personal agents (landlord invites) ────────────────────
+
+  /**
+   * A landlord invites someone to be their own agent. The person must
+   * already have a TuCasa account; the assignment stays pending until
+   * they accept, and only then does their account become an agent.
+   */
+  async inviteAgent(landlordUserId: string, dto: InviteAgentDto) {
+    const landlord = await this.landlordRepo.findOne({
+      where: { userId: landlordUserId },
+      relations: ['user'],
+    });
+    if (!landlord) throw new NotFoundException('Landlord profile not found');
+
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.userRepo
+      .createQueryBuilder('u')
+      .where('LOWER(u.email) = :email', { email })
+      .getOne();
+    if (!user) {
+      throw new NotFoundException(
+        'No TuCasa account uses this email. Ask them to sign up first, then invite them again.',
+      );
+    }
+    if (user.id === landlordUserId) {
+      throw new BadRequestException("You can't be your own agent");
+    }
+    if (user.role === Role.ADMIN) {
+      throw new BadRequestException('This account cannot be an agent');
+    }
+    if (await this.landlordRepo.exist({ where: { userId: user.id } })) {
+      throw new ConflictException('This account belongs to a landlord');
+    }
+
+    let agent = await this.agentRepo.findOne({ where: { userId: user.id } });
+    if (agent?.kind === AgentKind.TUCASA) {
+      throw new BadRequestException(
+        'This person is a TuCasa caretaker. Ask TuCasa for a caretaker instead.',
+      );
+    }
+    if (agent?.status === AgentStatus.SUSPENDED) {
+      throw new BadRequestException('This agent is suspended');
+    }
+    if (agent) {
+      const existing = await this.assignmentRepo.findOne({
+        where: [
+          { landlordId: landlord.id, agentId: agent.id, status: AssignmentStatus.ACTIVE },
+          { landlordId: landlord.id, agentId: agent.id, status: AssignmentStatus.PENDING },
+        ],
+      });
+      if (existing) throw new ConflictException('You have already added this agent');
+    } else {
+      // The profile exists from the invite on; the role changes on accept.
+      agent = await this.agentRepo.save(
+        this.agentRepo.create({
+          userId: user.id,
+          kind: AgentKind.PERSONAL,
+          status: AgentStatus.ACTIVE,
+          defaultCommissionPct: dto.commissionPct,
+          phoneNumber: user.phoneNumber,
+          createdById: landlordUserId,
+        }),
+      );
+    }
+
+    const saved = await this.assignmentRepo.save(
+      this.assignmentRepo.create({
+        landlordId: landlord.id,
+        agentId: agent.id,
+        propertyIds: dto.propertyIds?.length ? dto.propertyIds : null,
+        commissionPct: dto.commissionPct,
+        permissions: this.permissionsOrDefault(dto.permissions),
+        status: AssignmentStatus.PENDING,
+        source: AssignmentSource.LANDLORD_INVITE,
+        createdById: landlordUserId,
+      }),
+    );
+
+    // Best effort: the invite also shows on the invitee's invites page.
+    const landlordName =
+      [landlord.user?.firstName, landlord.user?.lastName].filter(Boolean).join(' ') ||
+      landlord.user?.name ||
+      'A landlord';
+    const site = process.env.FRONTEND_URL ?? getAllowedOrigins()[0];
+    this.mail
+      .sendAgentInviteEmail(user.email, landlordName, dto.commissionPct, `${site}/agent-invite`)
+      .catch((err) =>
+        this.logger.warn(`Agent invite email to ${user.email} failed: ${err?.message ?? err}`),
+      );
+
+    return this.getAssignment(saved.id);
+  }
+
+  /** Landlord changes an agent's permissions, properties or (personal) share. */
+  async updateMyAssignment(id: string, landlordUserId: string, dto: UpdateAssignmentDto) {
+    const a = await this.assignmentRepo.findOne({
+      where: { id },
+      relations: ['landlord', 'agent'],
+    });
+    if (!a) throw new NotFoundException('Assignment not found');
+    if (a.landlord?.userId !== landlordUserId) {
+      throw new ForbiddenException('You cannot change this assignment');
+    }
+    if (a.status === AssignmentStatus.ENDED) {
+      throw new BadRequestException('This agent no longer works for you');
+    }
+    if (dto.commissionPct !== undefined) {
+      if (a.agent.kind === AgentKind.TUCASA && dto.commissionPct !== a.commissionPct) {
+        throw new BadRequestException('TuCasa caretakers always earn 10%');
+      }
+      a.commissionPct = dto.commissionPct;
+    }
+    if (dto.permissions) a.permissions = this.permissionsOrDefault(dto.permissions);
+    if (dto.propertyIds !== undefined) {
+      a.propertyIds = dto.propertyIds.length ? dto.propertyIds : null;
+    }
+    await this.assignmentRepo.save(a);
+    return this.getAssignment(id);
+  }
+
+  /** Invitations waiting for the signed-in person's answer. */
+  async listMyInvites(userId: string) {
+    const invites = await this.assignmentRepo.find({
+      where: { status: AssignmentStatus.PENDING, agent: { userId } },
+      relations: ['agent', 'agent.user', 'landlord', 'landlord.user'],
+      order: { createdAt: 'DESC' },
+    });
+    return invites.map((a) => this.assignmentView(a));
+  }
+
+  private async findMyInviteOrFail(id: string, userId: string) {
+    const a = await this.assignmentRepo.findOne({ where: { id }, relations: ['agent'] });
+    if (!a || a.agent?.userId !== userId) throw new NotFoundException('Invitation not found');
+    if (a.status !== AssignmentStatus.PENDING) {
+      throw new ConflictException('This invitation has already been answered');
+    }
+    return a;
+  }
+
+  /** Accept: the assignment starts and the account becomes an agent. */
+  async acceptInvite(id: string, user: Users) {
+    const a = await this.findMyInviteOrFail(id, user.id);
+    if (user.role === Role.ADMIN || user.role === Role.LANDLORD) {
+      throw new BadRequestException(
+        'Landlord and admin accounts cannot be agents. Use a separate account.',
+      );
+    }
+    await this.dataSource.transaction(async (em) => {
+      await em.update(Users, { id: user.id }, { role: Role.AGENT });
+      await em.update(AgentAssignment, { id: a.id }, { status: AssignmentStatus.ACTIVE });
+    });
+    return this.getAssignment(id);
+  }
+
+  async declineInvite(id: string, userId: string) {
+    const a = await this.findMyInviteOrFail(id, userId);
+    a.status = AssignmentStatus.ENDED;
+    a.endedAt = new Date();
+    await this.assignmentRepo.save(a);
+    return this.getAssignment(id);
   }
 }

@@ -7,6 +7,9 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
+  Min,
+  IsNumber,
   MaxLength,
   ValidateNested,
 } from 'class-validator';
@@ -107,4 +110,38 @@ export class AssignRequestDto {
 export class DeclineRequestDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000)
   reason?: string;
+}
+
+/** Landlord: invite their own (personal) agent by email. */
+export class InviteAgentDto {
+  @ApiProperty({ example: 'agent@example.com' })
+  @IsEmail()
+  email: string;
+
+  @ApiProperty({ example: 10, description: 'Share of the rent, in percent' })
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(50)
+  commissionPct: number;
+
+  @ApiPropertyOptional({ type: AgentPermissionsDto })
+  @IsOptional() @ValidateNested() @Type(() => AgentPermissionsDto)
+  permissions?: AgentPermissionsDto;
+
+  @ApiPropertyOptional({ type: [String], description: 'Omit for all properties' })
+  @IsOptional() @IsArray() @IsUUID('all', { each: true })
+  propertyIds?: string[];
+}
+
+/** Landlord: change what an agent may do (and a personal agent's share). */
+export class UpdateAssignmentDto {
+  @ApiPropertyOptional() @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(50)
+  commissionPct?: number;
+
+  @ApiPropertyOptional({ type: AgentPermissionsDto })
+  @IsOptional() @ValidateNested() @Type(() => AgentPermissionsDto)
+  permissions?: AgentPermissionsDto;
+
+  @ApiPropertyOptional({ type: [String], description: 'Empty or omitted for all properties' })
+  @IsOptional() @IsArray() @IsUUID('all', { each: true })
+  propertyIds?: string[];
 }
