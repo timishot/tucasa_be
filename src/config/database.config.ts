@@ -1,7 +1,12 @@
 import { registerAs } from '@nestjs/config';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
+import { join } from 'path';
 
 export default registerAs('database', (): TypeOrmModuleOptions => {
+  const synchronize =
+    process.env.NODE_ENV !== 'production' &&
+    process.env.DB_SYNCHRONIZE !== 'false';
+
   const config = {
     type: 'postgres',
     host: process.env.POSTGRESQL_HOST || 'localhost',
@@ -12,10 +17,12 @@ export default registerAs('database', (): TypeOrmModuleOptions => {
     autoLoadEntities: true,
     // Auto-sync rewrites the schema to match the entities on every start,
     // which can drop columns/data. Never in production; elsewhere it can be
-    // turned off with DB_SYNCHRONIZE=false. Use migrations for production.
-    synchronize:
-      process.env.NODE_ENV !== 'production' &&
-      process.env.DB_SYNCHRONIZE !== 'false',
+    // turned off with DB_SYNCHRONIZE=false.
+    synchronize,
+    // Without auto-sync the schema comes from src/database/migrations, which
+    // run on start (see docs/database-migrations.md).
+    migrations: [join(__dirname, '..', 'database', 'migrations', '*.{ts,js}')],
+    migrationsRun: !synchronize,
   } as TypeOrmModuleOptions;
 
   // if (process.env.POSTGRESQL_HOST) {

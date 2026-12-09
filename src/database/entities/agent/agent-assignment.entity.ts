@@ -41,6 +41,19 @@ export const DEFAULT_AGENT_PERMISSIONS: AgentPermissions = {
 };
 
 /** An agent working for a landlord. */
+/** A flat object as Postgres prints jsonb: keys sorted by length, then name. */
+const pgJsonb = (obj: object) => {
+  const o = obj as Record<string, unknown>;
+  return (
+    '{' +
+    Object.keys(o)
+      .sort((x, y) => x.length - y.length || (x < y ? -1 : x > y ? 1 : 0))
+      .map((k) => `${JSON.stringify(k)}: ${JSON.stringify(o[k])}`)
+      .join(', ') +
+    '}'
+  );
+};
+
 @Entity('agent_assignment')
 @Index(['landlordId', 'status'])
 @Index(['agentId', 'status'])
@@ -84,7 +97,12 @@ export class AgentAssignment {
   })
   commissionPct: number;
 
-  @Column({ type: 'jsonb', default: () => `'${JSON.stringify(DEFAULT_AGENT_PERMISSIONS)}'` })
+  // Written the way Postgres prints jsonb (keys by length then name, ": " and
+  // ", "), so migration:generate doesn't see a difference on every run.
+  @Column({
+    type: 'jsonb',
+    default: () => `'${pgJsonb(DEFAULT_AGENT_PERMISSIONS)}'`,
+  })
   permissions: AgentPermissions;
 
   @Column({
