@@ -11,13 +11,31 @@ import { ConfigService } from '@nestjs/config';
 @Injectable()
 export class MinioService implements OnModuleInit {
   private readonly logger = new Logger(MinioService.name);
+  /** Signs upload/download links: uses the public address browsers reach. */
   private readonly s3Client: S3Client;
+  /**
+   * Calls MinIO from the server. Inside Docker the public address points
+   * back at the API container, so MINIO_INTERNAL_ENDPOINT (e.g.
+   * http://minio:9000) is used when set.
+   */
+  private readonly internalClient: S3Client;
   private readonly bucketName: string;
 
   constructor(private readonly configService: ConfigService) {
-    this.s3Client = new S3Client({
+    this.s3Client = this.createClient(
+      this.configService.get<string>('MINIO_ENDPOINT'),
+    );
+    const internal = this.configService.get<string>('MINIO_INTERNAL_ENDPOINT');
+    this.internalClient = internal
+      ? this.createClient(internal)
+      : this.s3Client;
+    this.bucketName = this.configService.get<string>('MINIO_BUCKET_NAME') || '';
+  }
+
+  private createClient(endpoint?: string) {
+    return new S3Client({
       region: this.configService.get<string>('MINIO_REGION'),
-      endpoint: this.configService.get<string>('MINIO_ENDPOINT'),
+      endpoint,
       credentials: {
         accessKeyId: (() => {
           if (!process.env.MINIO_ACCESS_KEY)
@@ -34,9 +52,8 @@ export class MinioService implements OnModuleInit {
           return process.env.MINIO_SECRET_KEY;
         })(),
       },
-      forcePathStyle: true, // needed with minio?
+      forcePathStyle: true, // MinIO serves buckets as paths, not subdomains
     });
-    this.bucketName = this.configService.get<string>('MINIO_BUCKET_NAME') || '';
   }
 
   /**
@@ -60,7 +77,7 @@ export class MinioService implements OnModuleInit {
       ],
     };
     try {
-      await this.s3Client.send(
+      await this.internalClient.send(
         new PutBucketPolicyCommand({
           Bucket: this.bucketName,
           Policy: JSON.stringify(policy),
