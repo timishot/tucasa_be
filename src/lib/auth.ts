@@ -54,6 +54,9 @@ export const createAuthConfig = (
           type: 'date',
           required: false,
         },
+        occupation: { type: 'string', required: false },
+        bio: { type: 'string', required: false },
+        notificationPrefs: { type: 'string', required: false },
 
         // phoneNumber: {
         //   type: 'string',

@@ -72,6 +72,18 @@ export class Users {
 
   @Column({ nullable: true })
   banExpires: Date;
+
+  /** "Student, UNILAG". Landlords see it on requests. */
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  occupation: string | null;
+
+  /** A short note about the tenant. Landlords see it on requests. */
+  @Column({ type: 'text', nullable: true })
+  bio: string | null;
+
+  /** JSON of which notices go by email, SMS and in the app. Null means the defaults. */
+  @Column({ type: 'text', nullable: true })
+  notificationPrefs: string | null;
 }
 
 export class StudentProfileResponseDto {}
