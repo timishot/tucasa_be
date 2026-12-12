@@ -434,6 +434,9 @@ export class UserBriefDto {
 }
 
 export class BookingResponseDto {
+  @ApiPropertyOptional() approvedUntil?: Date | null;
+  @ApiPropertyOptional() undone?: boolean;
+
   /** Tenant views: the agent handling this booking, if any. */
   @ApiPropertyOptional()
   agent?: {

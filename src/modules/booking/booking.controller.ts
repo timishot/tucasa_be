@@ -816,6 +816,10 @@ export class BookingsController {
       completedAt: booking.completedAt,
       createdAt: booking.createdAt,
       updatedAt: booking.updatedAt,
+      // "Approved until": the tenant views and pays by then.
+      approvedUntil: booking.paymentWindowExpiresAt,
+      // The landlord undid their agent's yes (reason goes to the agent only).
+      undone: !!booking.undoneAt,
     };
 
     // ─── Compute payment status from the payments relation ────
