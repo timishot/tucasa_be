@@ -60,9 +60,22 @@ const DAY = 86_400_000;
 /** Paystack references for viewings start with this, so the webhook can route them. */
 export const VIEWING_REF_PREFIX = 'TV_';
 
-/** Properties have no title; show "Flat, Onike, Yaba". */
+const LISTING_LABEL: Record<string, string> = {
+  house: 'House',
+  apartment: 'Flat',
+  duplex: 'Duplex',
+  terrace: 'Terrace',
+  bungalow: 'Bungalow',
+  studio: 'Studio',
+  self_contain: 'Self-contained',
+  mini_flat: 'Mini flat',
+};
+
+/** Properties have no title; show "Flat, Onike, Yaba". (propertyType is private/entire, not the kind of home.) */
 const homeLabel = (p: Property) =>
-  [p.propertyType, p.street || p.address, p.lga].filter(Boolean).join(', ') || 'Home';
+  [p.listingType ? LISTING_LABEL[p.listingType] ?? p.listingType : null, (p.street || p.address)?.split(',')[0], p.lga]
+    .filter(Boolean)
+    .join(', ') || 'Home';
 
 type Host = { userId: string; isAgent: boolean; email: string; name: string | null };
 
