@@ -1,3 +1,4 @@
+import { ViewingsModule } from '@/modules/viewings/viewings.module';
 // modules/bookings/booking.module.ts
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -18,6 +19,7 @@ import { BookingExpiryService } from '@/modules/booking/booking-expiry.service';
     PropertiesModule,
     LandlordsModule,
     AgentsModule,
+    ViewingsModule,
   ],
   controllers: [BookingsController],
   providers: [BookingsService, BookingExpiryService],

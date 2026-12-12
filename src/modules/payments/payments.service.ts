@@ -34,6 +34,7 @@ import { RentalConditions } from '@entities/property/rental-conditions.entity';
 import { Users } from '@database/entities';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { AgentsService } from '@/modules/agents/agents.service';
+import { ViewingsService } from '@/modules/viewings/viewings.service';
 import { payoutAvailableAt, shareStage } from '@/common/utils/working-days';
 import { Landlord } from '@entities/landlord/landlord.entity';
 
@@ -55,6 +56,7 @@ export class PaymentsService {
     private readonly dataSource: DataSource,
     private readonly config: ConfigService,
     private readonly pricing: PricingService,
+    private readonly viewings: ViewingsService,
   ) {}
 
   // ═════════════════════════════════════════════════════════════
@@ -139,6 +141,11 @@ export class PaymentsService {
 
     // ── 6. Create payment record ───────────────────────────────
     const breakdown = await this.calculateBookingBreakdown(booking);
+    // Up to ₦5,000 of what the tenant paid for viewings in the last 30 days
+    // comes off TuCasa's service fee (never more than half of it).
+    const { creditKobo } = await this.viewings.creditFor(user.id, breakdown.commissionKobo);
+    breakdown.commissionKobo -= creditKobo;
+    breakdown.total -= creditKobo;
     const totalKobo = breakdown.total;
 
     // An agent who accepted this booking earns their share of the rent,
@@ -392,6 +399,18 @@ export class PaymentsService {
 
     // ── WIN: return success ────────────────────────────────────
     if (outcome.won) {
+      try {
+        const booking = await this.dataSource.getRepository(Booking).findOne({ where: { id: payment.bookingId } });
+        if (booking) {
+          // Viewing fees counted against this service fee can't be used again,
+          // and everyone else's upcoming viewings close with a refund.
+          const { viewingIds } = await this.viewings.creditFor(payment.tenantId, Number.MAX_SAFE_INTEGER);
+          await this.viewings.markCreditUsed(viewingIds, payment.id);
+          await this.viewings.onRented(booking.propertyId, booking.id);
+        }
+      } catch (err) {
+        this.logger.error(`Viewing follow-up after ${reference} failed: ${err.message}`);
+      }
       this.logger.log(`Payment ${reference} confirmed SUCCESS — WON`);
       return { status: 'success', paymentId: payment.id };
     }

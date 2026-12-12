@@ -26,6 +26,7 @@ import { SpaceOverviewModule } from '@/modules/properties/space-overview/space-o
 import { AppGateway } from '@/app.gateway';
 import { ManagementModule } from '@/modules/management/management.module';
 import { AgentsModule } from '@/modules/agents/agents.module';
+import { ViewingsModule } from '@/modules/viewings/viewings.module';
 import { BookingModule } from '@/modules/booking/booking.module';
 import { ChatModule } from '@/chat/chat.module';
 import { WishlistModule } from '@/modules/wishlist/wishlist.module';
@@ -68,6 +69,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     BookingModule,
     LandlordsModule,
     AgentsModule,
+    ViewingsModule,
     MinioModule,
     AmenitiesModule,
     AreaModule,

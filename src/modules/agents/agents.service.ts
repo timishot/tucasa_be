@@ -1080,6 +1080,28 @@ export class AgentsService {
     );
   }
 
+  /**
+   * The agent who looks after a home right now, if any. On these homes only
+   * the agent answers requests and shows the home; the landlord can view.
+   */
+  async agentLookingAfter(propertyId: string): Promise<{ userId: string; agentId: string; email: string; name: string | null } | null> {
+    const property = await this.propertyRepo.findOne({
+      where: { id: propertyId },
+      select: { id: true, landlordId: true },
+    });
+    if (!property) return null;
+    const assignments = await this.assignmentRepo.find({
+      where: { landlordId: property.landlordId, status: AssignmentStatus.ACTIVE, agent: { status: AgentStatus.ACTIVE } },
+      relations: ['agent', 'agent.user'],
+      order: { createdAt: 'DESC' },
+    });
+    const a = assignments.find(
+      (x) => x.agent && x.permissions?.bookings && (!x.propertyIds?.length || x.propertyIds.includes(propertyId)),
+    );
+    if (!a?.agent) return null;
+    return { userId: a.agent.userId, agentId: a.agent.id, email: a.agent.user?.email, name: a.agent.user?.name ?? null };
+  }
+
   // ─── Money: the agent's cut of the landlord's rent ─────────
 
   /**
@@ -1516,13 +1538,39 @@ export class AgentsService {
         `${agent} ${accepted ? 'accepted' : 'declined'} ${tenant}'s booking`,
         [
           accepted
-            ? `${agent} accepted ${tenant}'s booking (${booking.bookingReference}). ${tenant} has 2 days to pay. ${agent}'s share comes out of the rent once they do.`
+            ? `${agent} accepted ${tenant}'s booking (${booking.bookingReference}). ${tenant} has 7 days to view and pay, and the landlord can undo this yes until they pay. ${agent}'s share comes out of the rent once they do.`
             : `${agent} declined ${tenant}'s booking (${booking.bookingReference}).`,
         ],
         { url: `${this.siteUrl()}/landlord/bookings`, label: 'See your bookings' },
       );
     } catch (err) {
       this.logger.warn(`notifyAgentAnswered failed: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * The landlord undid the agent's yes. The agent sees the reason and note;
+   * the tenant gets a gentle message and any viewing fee back.
+   */
+  async notifyApprovalUndone(bookingId: string, reason: string, note?: string) {
+    try {
+      const booking = await this.bookingRepo.findOne({ where: { id: bookingId }, relations: ['user'] });
+      if (!booking) return;
+      const agentUser = booking.confirmedBy
+        ? (await this.agentRepo.findOne({ where: { userId: booking.confirmedBy }, relations: ['user'] }))?.user
+        : null;
+      const tenant = this.nameOf(booking.user);
+      this.notify(agentUser?.email, `The landlord undid your yes for ${tenant}`, [
+        `Reason: ${reason}.`,
+        ...(note?.trim() ? [`Their note: ${note.trim()}`] : []),
+        `${tenant} has been told the landlord decided not to go ahead.`,
+      ]);
+      this.notify(booking.user?.email, 'Update on your request', [
+        'The landlord has decided not to go ahead with this home. Any viewing fee you paid is on its way back to you.',
+        'Other homes near you are still open to request.',
+      ], { url: `${this.siteUrl()}/tenant/booking`, label: 'See your requests' });
+    } catch (err) {
+      this.logger.warn(`notifyApprovalUndone failed: ${(err as Error).message}`);
     }
   }
 

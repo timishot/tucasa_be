@@ -420,6 +420,8 @@ import { LandlordsService } from '@/modules/landords/landlords.service';
 import { BookingsService } from '@/modules/booking/booking.service';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { BookingStatus } from '@entities/booking/booking.entity';
+import { UndoApprovalDto } from '@/common/dto/viewing.dto';
+import { ViewingsService } from '@/modules/viewings/viewings.service';
 
 @ApiTags('Bookings')
 @Controller('bookings')
@@ -429,6 +431,7 @@ export class BookingsController {
     private readonly propertiesService: PropertiesService,
     private readonly landlordsService: LandlordsService,
     private readonly agentsService: AgentsService,
+    private readonly viewingsService: ViewingsService,
   ) {}
 
   @Post()
@@ -709,6 +712,16 @@ export class BookingsController {
         'You can only update bookings for properties you look after',
       );
     }
+    // On a home an agent looks after, only the agent answers. The landlord
+    // can undo the agent's yes (PUT :id/undo-approval) or take the home back.
+    if (user.role === Role.LANDLORD) {
+      const agent = await this.agentsService.agentLookingAfter(property.id);
+      if (agent) {
+        throw new ForbiddenException(
+          `${agent.name ?? 'Your agent'} answers requests for this home. Take the home back from them to answer yourself.`,
+        );
+      }
+    }
 
     const updatedBooking = await this.bookingsService.updateStatus(
       id,
@@ -719,6 +732,26 @@ export class BookingsController {
       void this.agentsService.notifyAgentAnswered(id, user, dto.status);
     }
     return this.mapToResponseDto(updatedBooking);
+  }
+
+  @Put(':id/undo-approval')
+  @Roles([ROLE.LANDLORD])
+  @ApiOperation({ summary: "Landlord undoes their agent's yes, before the tenant pays" })
+  async undoApproval(
+    @Param('id') id: string,
+    @Body() dto: UndoApprovalDto,
+    @CurrentUser() user: Users,
+  ): Promise<BookingResponseDto> {
+    const booking = await this.bookingsService.findById(id);
+    const property = await this.propertiesService.findById(booking.propertyId);
+    const landlord = await this.landlordsService.findByUserId(user.id);
+    if (!landlord || property.landlordId !== landlord.id) {
+      throw new NotFoundException('Booking not found');
+    }
+    const updated = await this.bookingsService.undoApproval(booking, user.id, dto.reason, dto.note);
+    await this.viewingsService.cancelForBooking(booking.id, 'The landlord decided not to go ahead');
+    void this.agentsService.notifyApprovalUndone(booking.id, dto.reason, dto.note);
+    return this.mapToResponseDto(updated);
   }
 
   @Put(':id/cancel')

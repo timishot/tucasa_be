@@ -14,6 +14,7 @@ import {
   PaymentStatus,
 } from '@entities/payments';
 import { PaymentsService } from '@/modules/payments/payments.service';
+import { VIEWING_REF_PREFIX, ViewingsService } from '@/modules/viewings/viewings.service';
 
 @Injectable()
 export class PaystackWebhookService {
@@ -27,6 +28,7 @@ export class PaystackWebhookService {
     private readonly paymentsService: PaymentsService,
     private readonly refunds: RefundsService,
     private readonly payouts: PayoutsService,
+    private readonly viewings: ViewingsService,
     private readonly config: ConfigService,
   ) {}
 
@@ -116,6 +118,10 @@ export class PaystackWebhookService {
       switch (eventType) {
         case 'charge.success': {
           const reference = data.reference;
+          if (typeof reference === 'string' && reference.startsWith(VIEWING_REF_PREFIX)) {
+            await this.viewings.confirmPayment(reference);
+            break;
+          }
           await this.paymentsService.verifyAndConfirm(
             reference,
             PaymentEventSource.WEBHOOK,

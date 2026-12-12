@@ -522,7 +522,8 @@ import {
 } from '@/common/dto/booking.dto';
 import { PagedResponseDto } from '@/common/dto/paged.response.dto';
 
-const PAYMENT_WINDOW_MS = 2 * 24 * 60 * 60 * 1000; // 2 days
+// After a yes the tenant has 7 days to view and pay; first to pay wins.
+const PAYMENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 @Injectable()
 export class BookingsService {
@@ -770,6 +771,33 @@ export class BookingsService {
     }
 
     booking.status = dto.status;
+    return this.bookingRepo.save(booking);
+  }
+
+  /**
+   * The landlord takes back their agent's yes. Only before the tenant pays;
+   * after that, pulling out is a landlord cancellation with a full refund.
+   */
+  async undoApproval(booking: Booking, userId: string, reason: string, note?: string): Promise<Booking> {
+    if (booking.status !== BookingStatus.CONFIRMED) {
+      throw new BadRequestException(
+        booking.status === BookingStatus.COMPLETED
+          ? 'The tenant has paid. Cancelling now refunds them in full.'
+          : 'Only approved requests can be undone',
+      );
+    }
+    if (!booking.confirmedBy || booking.confirmedBy === userId) {
+      throw new BadRequestException("Only your agent's yes can be undone");
+    }
+    booking.status = BookingStatus.CANCELLED;
+    booking.cancelledAt = new Date();
+    // What the tenant sees; the reason and note are for the agent and admin.
+    booking.cancellationReason = 'The landlord has decided not to go ahead';
+    booking.undoneAt = new Date();
+    booking.undoneBy = userId;
+    booking.undoReason = reason;
+    booking.undoNote = note?.trim() || null;
+    booking.paymentWindowExpiresAt = null;
     return this.bookingRepo.save(booking);
   }
 
