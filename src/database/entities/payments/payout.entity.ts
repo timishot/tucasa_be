@@ -56,6 +56,10 @@ export class Payout {
   @Column({ type: 'uuid', nullable: true })
   allocationId: string | null;
 
+  /** Set when this pays a viewing fee to whoever showed the home (no allocation then). */
+  @Column({ type: 'uuid', nullable: true })
+  viewingId: string | null;
+
   /** 'paystack' = sent by Paystack transfer; 'manual' = sent by an admin and recorded. */
   @Column({ type: 'varchar', length: 20, default: 'manual' })
   method: string;

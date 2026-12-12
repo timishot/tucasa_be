@@ -429,6 +429,20 @@ export class ChatGateway
         userId,
       );
 
+      // A landlord–tenant chat on an agent-run home pauses until the tenant pays.
+      const agent = await this.conversationService.agentAnswersInstead(
+        conversation.propertyId,
+        conversation.participantOneId,
+        conversation.participantTwoId,
+      );
+      if (agent) {
+        client.emit('error', {
+          message: `${agent.name ?? 'The agent'} answers about this home until the tenant pays. Message them instead.`,
+          code: 'AGENT_ANSWERS',
+        });
+        return;
+      }
+
       const message = await this.messageService.createMessage({
         conversationId: data.conversationId,
         senderId: userId,

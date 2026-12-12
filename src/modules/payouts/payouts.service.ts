@@ -24,6 +24,7 @@ import {
 import { Landlord } from '@entities/landlord/landlord.entity';
 import { AgentProfile } from '@entities/agent/agent-profile.entity';
 import { Users } from '@database/entities';
+import { HostPayout, Viewing, ViewingStatus } from '@database/entities/viewing/viewing.entity';
 import { shareStage } from '@/common/utils/working-days';
 import { MailService } from '@/modules/mail/mail.service';
 import {
@@ -135,6 +136,28 @@ export class PayoutsService {
         }
         const payout = await this.send(a.id, adminId).catch((err) => {
           this.logger.warn(`Payout of share ${a.id} not sent: ${err.message}`);
+          return null;
+        });
+        if (!payout || payout.status === PayoutStatus.FAILED) result.failed++;
+        else result.sent++;
+      }
+      // Viewing fees owed to whoever showed the home.
+      for (const v of await this.dueViewings()) {
+        const latest = await this.latestViewingPayout(v.id);
+        if (latest && LIVE_PAYOUT.includes(latest.status)) continue;
+        // There's no admin retry button for viewing fees: a failed transfer
+        // moved no money, so the next run tries again (e.g. once the host adds
+        // a bank account). A reversed one waits for someone to look at it.
+        if (latest?.status === PayoutStatus.REVERSED) {
+          result.skipped++;
+          continue;
+        }
+        if (limit !== null && Number(v.hostShareKobo) > limit) {
+          result.waitingApproval++;
+          continue;
+        }
+        const payout = await this.sendViewing(v.id, adminId).catch((err) => {
+          this.logger.warn(`Viewing payout ${v.id} not sent: ${err.message}`);
           return null;
         });
         if (!payout || payout.status === PayoutStatus.FAILED) result.failed++;
@@ -306,6 +329,88 @@ export class PayoutsService {
     }
   }
 
+  // ─── Viewing fees ────────────────────────────────────────────
+
+  /** Done viewings whose fee share is owed to the host. */
+  private dueViewings() {
+    return this.ds.getRepository(Viewing).find({
+      where: { status: ViewingStatus.DONE, hostPayout: HostPayout.DUE },
+      order: { startsAt: 'ASC' },
+    });
+  }
+
+  private latestViewingPayout(viewingId: string, em: EntityManager = this.ds.manager) {
+    return em.findOne(Payout, { where: { viewingId }, order: { createdAt: 'DESC' } });
+  }
+
+  /** Whoever showed the home: the landlord, or the agent who looks after it. */
+  private async viewingBeneficiary(hostUserId: string, em: EntityManager): Promise<Beneficiary | null> {
+    const l = await em.findOne(Landlord, { where: { userId: hostUserId }, relations: ['user'] });
+    if (l) return { kind: 'landlord', entity: l, user: l.user ?? null };
+    const g = await em.findOne(AgentProfile, { where: { userId: hostUserId }, relations: ['user'] });
+    return g ? { kind: 'agent', entity: g, user: g.user ?? null } : null;
+  }
+
+  /**
+   * Send the host's 90% of one viewing fee by Paystack transfer. Viewing fees
+   * have no tenant Payment row (that would mark the rent paid), so the payout
+   * points at the viewing instead of an allocation.
+   */
+  async sendViewing(viewingId: string, adminId: string | null): Promise<Payout> {
+    const claim = await this.ds.transaction(async (em) => {
+      const v = await em.findOne(Viewing, { where: { id: viewingId }, lock: { mode: 'pessimistic_write' } });
+      if (!v) throw new NotFoundException('Viewing not found');
+      if (v.status !== ViewingStatus.DONE || v.hostPayout !== HostPayout.DUE) {
+        throw new ConflictException('Nothing is owed on this viewing right now');
+      }
+      const latest = await this.latestViewingPayout(v.id, em);
+      if (latest && [PayoutStatus.PROCESSING, PayoutStatus.SUCCESS].includes(latest.status)) {
+        throw new ConflictException('This viewing fee is already being sent');
+      }
+      const b = await this.viewingBeneficiary(v.hostUserId, em);
+      const problem = !b
+        ? 'No landlord or agent found for this viewing'
+        : !b.entity.payoutBankCode || !b.entity.payoutAccountNumber
+          ? `${b.kind === 'landlord' ? 'The landlord' : 'The agent'} hasn't added a checked bank account yet`
+          : null;
+      const payout = em.create(Payout, {
+        bookingId: v.bookingId,
+        viewingId: v.id,
+        allocationId: null,
+        landlordId: b?.kind === 'landlord' ? b.entity.id : null,
+        agentId: b?.kind === 'agent' ? b.entity.id : null,
+        amountKobo: v.hostShareKobo,
+        reference: this.newReference(),
+        method: 'paystack',
+        requestedBy: adminId,
+        ...(adminId ? { approvedBy: adminId } : {}),
+        status: problem ? PayoutStatus.FAILED : PayoutStatus.PROCESSING,
+        ...(problem ? { failureReason: problem, processedAt: new Date() } : {}),
+      });
+      return { payout: await em.save(payout), beneficiary: b, amountKobo: Number(v.hostShareKobo) };
+    });
+    const { payout, beneficiary, amountKobo } = claim;
+    if (payout.status === PayoutStatus.FAILED || !beneficiary) return payout;
+    try {
+      const recipient = await this.recipientFor(beneficiary);
+      const res = await this.paystack.initiateTransfer({
+        amountKobo,
+        recipientCode: recipient,
+        reference: payout.reference,
+        reason: 'TuCasa viewing fee',
+      });
+      payout.paystackTransferCode = res.transferCode;
+      payout.paystackRecipientCode = recipient;
+      payout.gatewayResponse = { initiated: res };
+      await this.ds.getRepository(Payout).save(payout);
+      return await this.applyStatus(payout, res.status);
+    } catch (err) {
+      if (err instanceof PaystackApiError) return this.markFailed(payout, `Paystack: ${err.message}`);
+      this.logger.error(`Transfer ${payout.reference} unclear: ${err.message}`);
+      return payout;
+    }
+  }
+
   private async recipientFor(b: Beneficiary): Promise<string> {
     const e = b.entity;
     if (e.payoutRecipientCode) return e.payoutRecipientCode;
@@ -349,6 +454,14 @@ export class PayoutsService {
     const saved = await this.ds.transaction(async (em) => {
       const p = await em.findOne(Payout, { where: { id: payout.id }, lock: { mode: 'pessimistic_write' } });
       if (!p || p.status === PayoutStatus.SUCCESS) return p ?? payout;
+      if (p.viewingId) {
+        p.status = PayoutStatus.SUCCESS;
+        p.processedAt = new Date();
+        p.failureReason = null!;
+        await em.save(p);
+        await em.update(Viewing, { id: p.viewingId }, { hostPayout: HostPayout.PAID });
+        return p;
+      }
       const a = await em.findOne(PaymentAllocation, {
         where: { id: p.allocationId! },
         lock: { mode: 'pessimistic_write' },
@@ -416,6 +529,11 @@ export class PayoutsService {
       p.failureReason = reason;
       await em.save(p);
       if (!wasPaid) return p;
+      if (p.viewingId) {
+        // The fee is owed again; an admin retries once the account is fixed.
+        await em.update(Viewing, { id: p.viewingId, hostPayout: HostPayout.PAID }, { hostPayout: HostPayout.DUE });
+        return p;
+      }
       const a = await em.findOne(PaymentAllocation, {
         where: { id: p.allocationId! },
         lock: { mode: 'pessimistic_write' },

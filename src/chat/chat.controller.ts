@@ -171,11 +171,8 @@ export class ChatController {
       `📝 Creating conversation for user ${userId} with participant ${data.participantTwoId} on property ${data.propertyId}`,
     );
 
-    const conversation = await this.conversationService.createOrGet({
-      participantOneId: userId,
-      participantTwoId: data.participantTwoId,
-      propertyId: data.propertyId,
-    });
+    // Agent-run homes: tenants are put through to the agent until they pay.
+    const conversation = await this.conversationService.open(userId, data);
 
     console.log(`✅ Conversation created: ${conversation.id}`);
     return conversation;

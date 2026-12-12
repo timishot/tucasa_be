@@ -27,7 +27,7 @@ export class Viewings1797100000000 implements MigrationInterface {
       "blockedDates" text array NOT NULL DEFAULT '{}',
       "updatedAt" TIMESTAMP NOT NULL DEFAULT now(),
       CONSTRAINT "PK_viewing_settings" PRIMARY KEY ("propertyId"),
-      CONSTRAINT "FK_viewing_settings_property" FOREIGN KEY ("propertyId") REFERENCES "property"("id") ON DELETE CASCADE
+      CONSTRAINT "FK_cf41acc58478cfba12de68a4908" FOREIGN KEY ("propertyId") REFERENCES "property"("id") ON DELETE CASCADE
     )`);
 
     await q.query(`CREATE TYPE "public"."viewings_status_enum" AS ENUM('awaiting_payment','requested','confirmed','awaiting_tenant','done','no_show','cancelled')`);
@@ -61,13 +61,13 @@ export class Viewings1797100000000 implements MigrationInterface {
       "updatedAt" TIMESTAMP NOT NULL DEFAULT now(),
       CONSTRAINT "UQ_viewings_paymentReference" UNIQUE ("paymentReference"),
       CONSTRAINT "PK_viewings" PRIMARY KEY ("id"),
-      CONSTRAINT "FK_viewings_property" FOREIGN KEY ("propertyId") REFERENCES "property"("id") ON DELETE CASCADE,
-      CONSTRAINT "FK_viewings_booking" FOREIGN KEY ("bookingId") REFERENCES "bookings"("id") ON DELETE CASCADE,
-      CONSTRAINT "FK_viewings_tenant" FOREIGN KEY ("tenantId") REFERENCES "user"("id")
+      CONSTRAINT "FK_c688c12cbf853c2f9290e374b1f" FOREIGN KEY ("propertyId") REFERENCES "property"("id") ON DELETE CASCADE,
+      CONSTRAINT "FK_111eb6592eaeb77fa9ba13bd1c4" FOREIGN KEY ("bookingId") REFERENCES "bookings"("id") ON DELETE CASCADE,
+      CONSTRAINT "FK_47051d71eb078d46de669d4929b" FOREIGN KEY ("tenantId") REFERENCES "user"("id")
     )`);
-    await q.query(`CREATE INDEX "IDX_viewings_property_startsAt" ON "viewings" ("propertyId", "startsAt")`);
-    await q.query(`CREATE INDEX "IDX_viewings_tenant" ON "viewings" ("tenantId")`);
-    await q.query(`CREATE INDEX "IDX_viewings_host" ON "viewings" ("hostUserId")`);
+    await q.query(`CREATE INDEX "IDX_33172b8a9ff94a917abc00612e" ON "viewings" ("propertyId", "startsAt")`);
+    await q.query(`CREATE INDEX "IDX_47051d71eb078d46de669d4929" ON "viewings" ("tenantId")`);
+    await q.query(`CREATE INDEX "IDX_b25f02e42665647172bd57053b" ON "viewings" ("hostUserId")`);
 
     await q.query(`CREATE TYPE "public"."property_flags_reason_enum" AS ENUM('many_viewings','extra_charge')`);
     await q.query(`CREATE TYPE "public"."property_flags_status_enum" AS ENUM('open','under_review','cleared','upheld')`);
@@ -83,12 +83,14 @@ export class Viewings1797100000000 implements MigrationInterface {
       "decidedAt" TIMESTAMP,
       "createdAt" TIMESTAMP NOT NULL DEFAULT now(),
       CONSTRAINT "PK_property_flags" PRIMARY KEY ("id"),
-      CONSTRAINT "FK_property_flags_property" FOREIGN KEY ("propertyId") REFERENCES "property"("id") ON DELETE CASCADE
+      CONSTRAINT "FK_54eaa07ac009cb400917d50f1a6" FOREIGN KEY ("propertyId") REFERENCES "property"("id") ON DELETE CASCADE
     )`);
-    await q.query(`CREATE INDEX "IDX_property_flags_property_status" ON "property_flags" ("propertyId", "status")`);
+    await q.query(`CREATE INDEX "IDX_e066a6ab8fecc2440ab4a999ac" ON "property_flags" ("propertyId", "status")`);
+    await q.query(`ALTER TABLE "payouts" ADD "viewingId" uuid`);
   }
 
   public async down(q: QueryRunner): Promise<void> {
+    await q.query(`ALTER TABLE "payouts" DROP COLUMN "viewingId"`);
     await q.query(`DROP TABLE "property_flags"`);
     await q.query(`DROP TYPE "public"."property_flags_status_enum"`);
     await q.query(`DROP TYPE "public"."property_flags_reason_enum"`);

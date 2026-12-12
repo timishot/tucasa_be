@@ -13,7 +13,7 @@ import {
 import { Users } from '@database/entities';
 import { Property } from '@entities/property/property.entity';
 import { Booking } from '@entities/booking/booking.entity';
-import type { WeeklyHours } from '@/modules/viewings/viewing-rules';
+import type { WeeklyHours } from '../../../modules/viewings/viewing-rules';
 
 const bigint = { to: (v: number) => v, from: (v: string | null) => (v == null ? 0 : Number(v)) };
 
