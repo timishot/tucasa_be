@@ -454,7 +454,16 @@ export class ViewingsService {
       .where('v.status != :s', { s: ViewingStatus.AWAITING_PAYMENT })
       .orderBy('v.startsAt', 'ASC')
       .getMany();
-    return rows.map((v) => this.view(v));
+    // Name who shows each home, so the landlord sees "Tunde shows this home".
+    const hosts = new Map<string, string | null>();
+    for (const pid of new Set(rows.map((v) => v.propertyId))) {
+      const agent = await this.agents.agentLookingAfter(pid);
+      hosts.set(pid, agent?.name ?? null);
+    }
+    return rows.map((v) => ({
+      ...this.view(v),
+      hostName: v.hostUserId === user.id ? null : (hosts.get(v.propertyId) ?? 'Your agent'),
+    }));
   }
 
   private view(v: Viewing, opts: { withCode?: boolean } = {}) {
