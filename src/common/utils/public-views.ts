@@ -43,7 +43,12 @@ export function toPublicLandlord(landlord: any) {
 }
 
 /** A property with its landlord reduced to the public view. */
-export function toPublicProperty<T extends { landlord?: any }>(property: T): T {
-  if (!property || property.landlord === undefined) return property;
-  return { ...property, landlord: toPublicLandlord(property.landlord) };
+/** Rounds a coordinate to about 500 m, so others see the area but not the gate. */
+const roughly = (n: unknown) => (typeof n === 'number' ? Math.round(n * 200) / 200 : n);
+
+export function toPublicProperty<T extends { landlord?: any; latitude?: any; longitude?: any }>(property: T): T {
+  if (!property) return property;
+  const located = { ...property, latitude: roughly(property.latitude), longitude: roughly(property.longitude) };
+  if (property.landlord === undefined) return located;
+  return { ...located, landlord: toPublicLandlord(property.landlord) };
 }

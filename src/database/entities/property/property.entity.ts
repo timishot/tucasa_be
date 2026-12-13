@@ -85,6 +85,13 @@ export class Property {
   @Column({ nullable: true })
   zipCode: string;
 
+  /** Where the gate is, from the landlord's pin. Others only see it rounded (toPublicProperty). */
+  @Column({ type: 'double precision', nullable: true })
+  latitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  longitude: number | null;
+
   @Column({
     type: 'enum',
     enum: PropertyType,

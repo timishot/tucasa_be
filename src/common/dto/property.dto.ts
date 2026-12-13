@@ -8,6 +8,8 @@ import {
   IsDecimal,
   IsArray,
   IsNotEmpty,
+  Min,
+  Max,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
@@ -66,6 +68,20 @@ export class CreatePropertyDto {
   @IsString()
   zipCode?: string;
 
+  @ApiPropertyOptional({ example: 7.3027, description: "Latitude of the home's gate" })
+  @IsOptional()
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional({ example: 5.1365, description: "Longitude of the home's gate" })
+  @IsOptional()
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
+
   @ApiPropertyOptional({ enum: PropertyType })
   @IsOptional()
   @IsEnum(PropertyType)
@@ -117,6 +133,20 @@ export class UpdatePropertyDto {
   @IsOptional()
   @IsString()
   address?: string;
+
+  @ApiPropertyOptional({ example: 7.3027, description: "Latitude of the home's gate" })
+  @IsOptional()
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional({ example: 5.1365, description: "Longitude of the home's gate" })
+  @IsOptional()
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
 
   @ApiPropertyOptional({ enum: PropertyType })
   @IsOptional()
