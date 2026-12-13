@@ -238,7 +238,7 @@ export class PaymentsService {
   async verifyAndConfirm(
     reference: string,
     source: PaymentEventSource,
-  ): Promise<{ status: string; paymentId?: string; reason?: string }> {
+  ): Promise<{ status: string; paymentId?: string; bookingId?: string; reason?: string }> {
     const payment = await this.paymentRepo.findOne({ where: { reference } });
     if (!payment) throw new NotFoundException('Payment reference not found');
 
@@ -246,7 +246,7 @@ export class PaymentsService {
       this.logger.log(
         `Payment ${reference} already SUCCESS, skipping re-processing`,
       );
-      return { status: 'already_processed', paymentId: payment.id };
+      return { status: 'already_processed', paymentId: payment.id, bookingId: payment.bookingId };
     }
 
     let verifyResult;
@@ -276,7 +276,7 @@ export class PaymentsService {
         payment.failureReason = 'Paystack reported failure';
         await this.paymentRepo.save(payment);
       }
-      return { status: verifyResult.status, paymentId: payment.id };
+      return { status: verifyResult.status, paymentId: payment.id, bookingId: payment.bookingId };
     }
 
     if (verifyResult.amountKobo !== Number(payment.amountKobo)) {
@@ -412,7 +412,7 @@ export class PaymentsService {
         this.logger.error(`Viewing follow-up after ${reference} failed: ${err.message}`);
       }
       this.logger.log(`Payment ${reference} confirmed SUCCESS — WON`);
-      return { status: 'success', paymentId: payment.id };
+      return { status: 'success', paymentId: payment.id, bookingId: payment.bookingId };
     }
 
     // ── LOSE: payment succeeded at Paystack, needs refund ──────
@@ -435,6 +435,7 @@ export class PaymentsService {
     return {
       status: 'lost_race',
       paymentId: payment.id,
+      bookingId: payment.bookingId,
       reason: outcome.reason,
     };
   }
