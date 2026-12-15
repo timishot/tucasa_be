@@ -14,6 +14,7 @@ import jwtConfig from '@/config/jwt.config';
 import { UsersModule } from '@/modules/user/user.module';
 import { LandlordsModule } from '@/modules/landords/landlords.module';
 import { TenantsModule } from '@/modules/tenants/tenants.module';
+import { ReviewsModule } from '@/modules/reviews/reviews.module';
 import { PropertiesModule } from '@/modules/properties/properties.module';
 import { VerificationModule } from '@/modules/verification/verification.module';
 import minioConfig from '@/config/minio.config';
@@ -72,6 +73,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     BookingModule,
     LandlordsModule,
     TenantsModule,
+    ReviewsModule,
     AgentsModule,
     ViewingsModule,
     MinioModule,
