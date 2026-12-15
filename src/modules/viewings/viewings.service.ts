@@ -145,10 +145,21 @@ export class ViewingsService {
     if (!canSee) throw new ForbiddenException('Not your home');
     const s = await this.settings(propertyId);
     const host = await this.hostFor(propertyId);
+    // The latest flag, if it's still open or was decided in the last 30 days,
+    // so the host's property page can say what's happening.
+    const flag = await this.flags.findOne({ where: { propertyId }, order: { createdAt: 'DESC' } });
+    const recent =
+      flag &&
+      (flag.status === FlagStatus.OPEN ||
+        flag.status === FlagStatus.UNDER_REVIEW ||
+        (flag.decidedAt && Date.now() - flag.decidedAt.getTime() < 30 * 864e5));
     return {
       ...s,
       nextFeeChangeAt: nextFeeChange(s.feeChangedAt, new Date()),
       host: { name: host.name, isAgent: host.isAgent, isYou: host.userId === user.id },
+      flag: recent
+        ? { status: flag.status, reason: flag.reason, decideBy: flag.decideBy, decidedAt: flag.decidedAt, createdAt: flag.createdAt }
+        : null,
     };
   }
 
