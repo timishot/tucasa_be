@@ -1,5 +1,6 @@
 // common/dto/agent.dto.ts
-import { IsArray, IsBoolean, IsEmail, IsEnum, IsOptional, IsString, IsUUID, Max, Min, IsNumber, MaxLength, Matches, ValidateNested, ValidateIf } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsEnum, IsOptional, IsString, IsUUID, Max, Min, IsNumber, MaxLength, Matches, ValidateNested, ValidateIf, IsIn,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
@@ -150,6 +151,14 @@ export class ApplyAgentDto {
 
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(2000)
   bio?: string;
+
+  @ApiPropertyOptional({ enum: ['experienced', 'some', 'new'] })
+  @IsOptional() @IsIn(['experienced', 'some', 'new'])
+  experience?: 'experienced' | 'some' | 'new';
+
+  @ApiPropertyOptional({ description: 'Uploaded government ID, for the review' })
+  @IsOptional() @IsString() @MaxLength(1000)
+  idDocumentUrl?: string;
 
   @ApiPropertyOptional({ description: 'Code from TuCasa; skips the approval queue' })
   @IsOptional() @IsString() @MaxLength(32)

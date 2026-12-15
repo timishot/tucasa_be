@@ -77,6 +77,14 @@ export class AgentProfile {
   @Column({ type: 'text', nullable: true })
   bio: string;
 
+  /** How much property work they've done: "experienced" (2+ years), "some" or "new". */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  experience: string | null;
+
+  /** Their NIN slip, passport or driver's licence, for the review. Admins only: never loaded unless selected by name. */
+  @Column({ type: 'varchar', nullable: true, select: false })
+  idDocumentUrl: string | null;
+
   /** Where TuCasa sends the agent's commission. Entered by the agent. */
   @Column({ type: 'varchar', length: 100, nullable: true })
   payoutBankName: string | null;

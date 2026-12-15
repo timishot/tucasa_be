@@ -789,6 +789,9 @@ export class AgentsService {
         phoneNumber: dto.phoneNumber ?? profile.phoneNumber ?? user.phoneNumber,
         areas: dto.areas ?? profile.areas,
         bio: dto.bio ?? profile.bio,
+        experience: dto.experience ?? profile.experience ?? null,
+        // Not loaded with the profile (select: false), so only set it when a new one is sent.
+        ...(dto.idDocumentUrl ? { idDocumentUrl: dto.idDocumentUrl } : {}),
         reviewedById: null,
         rejectionReason: null,
         createdById: profile.createdById ?? user.id,
