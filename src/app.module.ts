@@ -5,6 +5,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { DatabaseModule } from '@database/database.module';
 import mailConfig from './config/mail.config';
 import { MailModule } from './modules/mail/mail.module';
+import { SupportModule } from './modules/support/support.module';
 import { MailService } from './modules/mail/mail.service';
 import { AuthModule } from '@thallesp/nestjs-better-auth';
 import { createAuthConfig } from '@/lib/auth';
@@ -65,6 +66,7 @@ import { ScheduleModule } from '@nestjs/schedule';
       inject: [MailService, TwilioService, ConfigService],
     }),
     UsersModule,
+    SupportModule,
     ChatModule,
     BookingModule,
     LandlordsModule,

@@ -72,6 +72,21 @@ export class MailService {
   }
 
   /** A landlord invited this person to be their agent on TuCasa. */
+  /** A Contact us message, to the support inbox. Replying goes to the sender. */
+  async sendSupportMessageEmail(
+    to: string,
+    m: { name: string; email: string; topic: string; bookingReference: string | null; message: string; id: string },
+  ): Promise<void> {
+    const from = this.configService.get<string>('mail.from', 'noreply@tucasa.me');
+    const html = `
+      <p><b>From:</b> ${escapeHtml(m.name)} &lt;${escapeHtml(m.email)}&gt;</p>
+      <p><b>About:</b> ${escapeHtml(m.topic)}${m.bookingReference ? ` · booking ${escapeHtml(m.bookingReference)}` : ''}</p>
+      <p style="white-space:pre-wrap">${escapeHtml(m.message)}</p>
+      <p style="color:#6B7587">Message ${escapeHtml(m.id)}</p>
+    `;
+    await this.sendWithRetry({ to, from, replyTo: m.email, subject: `Contact us: ${m.topic} from ${m.name}`, html });
+  }
+
   async sendAgentInviteEmail(
     to: string,
     landlordName: string,
