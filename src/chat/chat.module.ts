@@ -11,12 +11,14 @@ import { Conversation } from '@database/entities/message/conversation.entity';
 import { ChatController } from './chat.controller';
 import { Property } from '@database/entities/property/property.entity';
 import { Booking } from '@database/entities/booking/booking.entity';
+import { QuickReply } from './quick-reply.entity';
+import { QuickRepliesController } from './quick-replies.controller';
 import { AgentsModule } from '@/modules/agents/agents.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Message, Conversation, Property, Booking]), AgentsModule],
+  imports: [TypeOrmModule.forFeature([Message, Conversation, Property, Booking, QuickReply]), AgentsModule],
   providers: [ChatGateway, MessageService, ConversationService],
-  controllers: [ChatController],
+  controllers: [ChatController, QuickRepliesController],
   exports: [MessageService, ConversationService],
 })
 export class ChatModule {}
