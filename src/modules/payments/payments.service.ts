@@ -27,6 +27,8 @@ import {
   LedgerEntry,
   LedgerEntryType,
   LedgerAccountCode,
+  Payout,
+  PayoutStatus,
 } from '@entities/payments';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
 import { Property, PropertyStatus } from '@entities/property/property.entity';
@@ -719,9 +721,25 @@ export class PaymentsService {
       : [];
     const agentByPayment = new Map(agentShares.map((a) => [a.paymentId, Number(a.amountKobo)]));
 
+    // The latest transfer for each share, so a bounced payout can say why.
+    const payouts = rows.length
+      ? await this.dataSource.getRepository(Payout).find({
+          where: { allocationId: In(rows.map((r) => r.id)) },
+          order: { createdAt: 'DESC' },
+        })
+      : [];
+    const latestPayout = new Map<string, Payout>();
+    for (const p of payouts) if (p.allocationId && !latestPayout.has(p.allocationId)) latestPayout.set(p.allocationId, p);
+
     const items = rows.map((r) => {
       const { stage, availableAt } = shareStage(r, r.payment?.paidAt);
       const tenant = r.booking?.user;
+      const payout = latestPayout.get(r.id);
+      const failed =
+        stage !== 'paid' &&
+        stage !== 'refunded' &&
+        !!payout &&
+        [PayoutStatus.FAILED, PayoutStatus.REVERSED].includes(payout.status);
       return {
         id: r.id,
         amountKobo: Number(r.amountKobo),
@@ -732,12 +750,17 @@ export class PaymentsService {
         paidByTenantAt: r.payment?.paidAt ?? null,
         releasedAt: r.releasedAt,
         refundedAt: r.refundedAt,
+        /** Why the last transfer to the landlord's bank didn't go through. */
+        payoutFailure: failed ? payout!.failureReason || 'Your bank returned the payment.' : null,
+        payoutFailedAt: failed ? payout!.updatedAt : null,
         booking: r.booking
           ? {
               id: r.booking.id,
               bookingReference: r.booking.bookingReference,
               propertyId: r.booking.propertyId,
               propertyAddress: r.booking.property?.address ?? null,
+              propertyListingType: r.booking.property?.listingType ?? null,
+              propertyLga: r.booking.property?.lga ?? null,
               tenantName:
                 [tenant?.firstName, tenant?.lastName].filter(Boolean).join(' ') ||
                 tenant?.name ||
