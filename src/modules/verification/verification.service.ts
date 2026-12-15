@@ -312,6 +312,9 @@ export class VerificationService {
         emailVerified: landlord?.user?.emailVerified || false,
         phoneVerified: false,
         identityVerified: false,
+        identityState: 'none',
+        identityDocumentType: null,
+        identityRejectionReason: null,
       };
     }
 
@@ -322,6 +325,17 @@ export class VerificationService {
       identityVerified:
         verification.identityVerificationStatus ===
         VerificationStatus.VERIFIED,
+      /** Where the ID check is: not sent yet, waiting for us, checked, or turned down (with why). */
+      identityState: !verification.identityDocumentUrl
+        ? 'none'
+        : verification.identityVerificationStatus === VerificationStatus.VERIFIED
+          ? 'verified'
+          : verification.identityVerificationStatus === VerificationStatus.REJECTED
+            ? 'rejected'
+            : 'pending',
+      identityDocumentType: verification.identityDocumentUrl ? verification.identityDocumentType : null,
+      identityRejectionReason:
+        verification.identityVerificationStatus === VerificationStatus.REJECTED ? verification.rejectionReason : null,
     };
   }
 
