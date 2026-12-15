@@ -1,0 +1,57 @@
+import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+
+/** A tenant the landlord found themselves and added to TuCasa by hand. Tenants who booked on TuCasa come from their bookings. */
+@Entity('landlord_tenant')
+@Index(['landlordUserId'])
+export class LandlordTenant {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  /** The landlord's user id. */
+  @Column('uuid')
+  landlordUserId: string;
+
+  @Column('uuid')
+  propertyId: string;
+
+  @Column({ length: 100 })
+  name: string;
+
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  email: string | null;
+
+  @Column({ length: 30 })
+  phone: string;
+
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  unit: string | null;
+
+  /** Naira a year. */
+  @Column('int')
+  rentAYear: number;
+
+  @Column('date')
+  movedInOn: string;
+
+  @Column({ type: 'date', nullable: true })
+  leaseEndsOn: string | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  emergencyName: string | null;
+
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  emergencyPhone: string | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  notes: string | null;
+
+  /** Set when the landlord marks them as moved out. */
+  @Column({ type: 'date', nullable: true })
+  movedOutOn: string | null;
+
+  @CreateDateColumn()
+  createdAt: Date;
+
+  @UpdateDateColumn()
+  updatedAt: Date;
+}

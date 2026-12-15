@@ -13,6 +13,7 @@ import { Connection, DataSource } from 'typeorm';
 import jwtConfig from '@/config/jwt.config';
 import { UsersModule } from '@/modules/user/user.module';
 import { LandlordsModule } from '@/modules/landords/landlords.module';
+import { TenantsModule } from '@/modules/tenants/tenants.module';
 import { PropertiesModule } from '@/modules/properties/properties.module';
 import { VerificationModule } from '@/modules/verification/verification.module';
 import minioConfig from '@/config/minio.config';
@@ -70,6 +71,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     ChatModule,
     BookingModule,
     LandlordsModule,
+    TenantsModule,
     AgentsModule,
     ViewingsModule,
     MinioModule,
