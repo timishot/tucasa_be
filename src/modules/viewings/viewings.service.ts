@@ -9,7 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, MoreThanOrEqual, Not, Repository } from 'typeorm';
+import { FindOptionsWhere, In, IsNull, MoreThanOrEqual, Not, Raw, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { Users } from '@database/entities';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
@@ -34,6 +34,7 @@ import {
   CREDIT_DAYS,
   MAX_FEE_KOBO,
   FLAG_DAYS,
+  HOLD_MINUTES,
   TENANT_ANSWER_HOURS,
   canBook,
   checkinWindow,
@@ -70,6 +71,12 @@ const LISTING_LABEL: Record<string, string> = {
   self_contain: 'Self-contained',
   mini_flat: 'Mini flat',
 };
+
+/** An unpaid time the tenant swapped for another one; not worth showing them. */
+const PICKED_ANOTHER_TIME = 'Picked another time';
+
+/** Cancelled before any money arrived. */
+const neverPaid = (v: Viewing) => v.status === ViewingStatus.CANCELLED && v.feeKobo > 0 && !v.paidAt;
 
 /** Properties have no title; show "Flat, Onike, Yaba". (propertyType is private/entire, not the kind of home.) */
 const homeLabel = (p: Property) =>
@@ -244,7 +251,9 @@ export class ViewingsService {
     });
     if (live && live.status !== ViewingStatus.AWAITING_PAYMENT)
       throw new BadRequestException('You already have a viewing booked for this home');
-    if (live) await this.viewings.remove(live);
+    // Kept, not deleted: its Paystack page may still be open, and a payment
+    // made there has to be found and refunded.
+    if (live) await this.releaseHold(live.id, PICKED_ANOTHER_TIME);
 
     const host = await this.hostFor(booking.propertyId);
     const fee = times.feeKobo;
@@ -285,22 +294,64 @@ export class ViewingsService {
   async confirmPayment(reference: string) {
     const viewing = await this.viewings.findOne({ where: { paymentReference: reference } });
     if (!viewing) throw new NotFoundException('Viewing payment not found');
-    if (viewing.status !== ViewingStatus.AWAITING_PAYMENT) return this.view(viewing);
+    const lateCheck = neverPaid(viewing) && !viewing.paystackTransactionId;
+    if (viewing.status !== ViewingStatus.AWAITING_PAYMENT && !lateCheck) return this.view(viewing);
     const result = await this.paystack.verify(reference);
     if (result.status !== 'success' || result.amountKobo !== viewing.feeKobo) {
       this.logger.warn(`Viewing payment ${reference} not successful: ${result.status}`);
       return this.view(viewing);
     }
-    viewing.status = ViewingStatus.REQUESTED;
-    viewing.paidAt = result.paidAt ?? new Date();
-    viewing.paystackTransactionId = result.transactionId;
-    await this.viewings.save(viewing);
+    const paid = { paidAt: result.paidAt ?? new Date(), paystackTransactionId: result.transactionId };
+    // Only if the time is still held; it may have been let go while we asked Paystack.
+    const { affected } = await this.viewings.update(
+      { id: viewing.id, status: ViewingStatus.AWAITING_PAYMENT },
+      { status: ViewingStatus.REQUESTED, ...paid },
+    );
+    if (!affected) return this.refundLatePayment(viewing.id, result.transactionId);
+    Object.assign(viewing, { status: ViewingStatus.REQUESTED, ...paid });
     await this.checkFlag(viewing.propertyId);
     const host = await this.hostFor(viewing.propertyId);
     void this.notify(host.email, 'New viewing request', [
       `A tenant booked a viewing for ${viewing.startsAt.toUTCString()}. Confirm it before 12 hours to the visit, or it closes and the tenant gets their fee back.`,
     ]);
     return this.view(viewing);
+  }
+
+  /** Lets an unpaid time go, unless the payment has just arrived. */
+  private async releaseHold(id: string, reason: string) {
+    const { affected } = await this.viewings.update(
+      { id, status: ViewingStatus.AWAITING_PAYMENT },
+      { status: ViewingStatus.CANCELLED, cancelledAt: new Date(), cancelReason: reason },
+    );
+    return !!affected;
+  }
+
+  /**
+   * The tenant paid for a time that was already let go: send it straight back.
+   * Noting the transaction first means only one caller refunds, and if
+   * Paystack refuses, the sweep finds it (transaction but no paidAt) and
+   * tries again.
+   */
+  private async refundLatePayment(id: string, transactionId: string) {
+    const { affected } = await this.viewings.update(
+      { id, status: ViewingStatus.CANCELLED, paidAt: IsNull(), paystackTransactionId: IsNull() },
+      { paystackTransactionId: transactionId },
+    );
+    if (affected) await this.sendRefund(id, transactionId);
+    return this.view(await this.viewings.findOneOrFail({ where: { id } }));
+  }
+
+  /** A refund that fails leaves the "transaction but no paidAt" mark for the sweep. */
+  private async sendRefund(id: string, transactionId: string) {
+    try {
+      await this.paystack.refund(transactionId);
+    } catch (err) {
+      this.logger.error(`Viewing ${id} not refunded yet, the sweep will try again: ${err.message}`);
+      return;
+    }
+    const now = new Date();
+    await this.viewings.update({ id }, { paidAt: now, refundedAt: now, hostPayout: HostPayout.REFUNDED });
+    this.logger.log(`Refunded viewing ${id}`);
   }
 
   // ─── The host ────────────────────────────────────────────
@@ -433,10 +484,17 @@ export class ViewingsService {
     const v = await this.tenantViewing(user, id);
     const booking = await this.bookings.findOne({ where: { id: v.bookingId } });
     if (booking && [BookingStatus.PENDING, BookingStatus.CONFIRMED].includes(booking.status)) {
-      booking.status = BookingStatus.CANCELLED;
-      booking.cancelledAt = new Date();
-      booking.cancellationReason = 'Not for me (after viewing)';
-      await this.bookings.save(booking);
+      // Only if it hasn't just been paid for.
+      const { affected } = await this.bookings.update(
+        { id: booking.id, status: booking.status },
+        {
+          status: BookingStatus.CANCELLED,
+          cancelledAt: new Date(),
+          cancellationReason: 'Not for me (after viewing)',
+        },
+      );
+      if (!affected) throw new BadRequestException('This request has just changed. Refresh the page and try again.');
+      await this.cancelForBooking(booking.id, 'tenant');
     }
     const host = await this.hostFor(v.propertyId);
     void this.notify(host.email, 'A tenant decided not to go ahead', [
@@ -455,7 +513,9 @@ export class ViewingsService {
       .where('v.tenantId = :id', { id: user.id })
       .orderBy('v.startsAt', 'DESC')
       .getMany();
-    return rows.map((v) => this.view(v, { withCode: true }));
+    return rows
+      .filter((v) => !(neverPaid(v) && v.cancelReason === PICKED_ANOTHER_TIME))
+      .map((v) => this.view(v, { withCode: true }));
   }
 
   async hosting(user: Users) {
@@ -464,20 +524,21 @@ export class ViewingsService {
       relations: ['tenant', 'property'],
       order: { startsAt: 'ASC' },
     });
-    return rows.map((v) => this.view(v));
+    return rows.filter((v) => !neverPaid(v)).map((v) => this.view(v));
   }
 
   /** Landlord view of viewings on their homes (read-only when an agent shows them). */
   async forLandlord(user: Users) {
     const landlord = await this.landlords.findOne({ where: { userId: user.id } });
     if (!landlord) return [];
-    const rows = await this.viewings
+    const found = await this.viewings
       .createQueryBuilder('v')
       .innerJoinAndSelect('v.property', 'p', 'p.landlordId = :lid', { lid: landlord.id })
       .leftJoinAndSelect('v.tenant', 't')
       .where('v.status != :s', { s: ViewingStatus.AWAITING_PAYMENT })
       .orderBy('v.startsAt', 'ASC')
       .getMany();
+    const rows = found.filter((v) => !neverPaid(v));
     // Name who shows each home, so the landlord sees "Tunde shows this home".
     const hosts = new Map<string, string | null>();
     for (const pid of new Set(rows.map((v) => v.propertyId))) {
@@ -528,24 +589,49 @@ export class ViewingsService {
     await this.viewings.save(v);
   }
 
-  /** Cancels every open viewing on a request, refunding them. Used by undo and first-to-pay-wins. */
-  async cancelForBooking(bookingId: string, reason: string) {
-    const open = await this.viewings.find({
-      where: { bookingId, status: In([ViewingStatus.REQUESTED, ViewingStatus.CONFIRMED, ViewingStatus.AWAITING_PAYMENT]) },
-    });
-    for (const v of open) await this.cancelAndRefund(v, reason, true);
+  /**
+   * The request ended before anyone paid rent, so its open viewings close.
+   * If the landlord's side ended it the tenant gets the whole fee back; if
+   * the tenant did, the usual rule applies: only 12 hours or more before,
+   * and not if the fee already came off a service fee they paid.
+   */
+  async cancelForBooking(bookingId: string, endedBy: 'landlord' | 'tenant') {
+    const now = new Date();
+    if (endedBy === 'landlord') await this.closeAll({ bookingId }, 'The landlord decided not to go ahead', () => true);
+    else await this.closeAll({ bookingId }, 'Cancelled by the tenant', (v) => !v.creditUsedByPaymentId && tenantCancelRefunds(v.startsAt, now));
+  }
+
+  /**
+   * Closes open viewings, then refunds the ones that are owed. One refund
+   * failing doesn't stop the others; the sweep tries it again.
+   */
+  private async closeAll(
+    where: FindOptionsWhere<Viewing>,
+    reason: string,
+    refundDue: (v: Viewing) => boolean,
+  ) {
+    const open = { status: In([ViewingStatus.REQUESTED, ViewingStatus.CONFIRMED, ViewingStatus.AWAITING_PAYMENT]) };
+    // Twice, so a viewing that was being paid for or confirmed at this moment is caught.
+    for (let pass = 0; pass < 2; pass++) {
+      for (const v of await this.viewings.find({ where: { ...where, ...open } })) {
+        const owed = refundDue(v) && !!v.paidAt && !v.refundedAt && !!v.paystackTransactionId;
+        const { affected } = await this.viewings.update(
+          { id: v.id, status: v.status },
+          {
+            status: ViewingStatus.CANCELLED,
+            cancelledAt: new Date(),
+            cancelReason: reason,
+            ...(owed && { paidAt: null }),
+          },
+        );
+        if (affected && owed) await this.sendRefund(v.id, v.paystackTransactionId!);
+      }
+    }
   }
 
   /** Someone paid rent: everyone else's upcoming viewings close and are refunded. */
   async onRented(propertyId: string, winningBookingId: string) {
-    const open = await this.viewings.find({
-      where: {
-        propertyId,
-        bookingId: Not(winningBookingId),
-        status: In([ViewingStatus.REQUESTED, ViewingStatus.CONFIRMED, ViewingStatus.AWAITING_PAYMENT]),
-      },
-    });
-    for (const v of open) await this.cancelAndRefund(v, 'The home was rented', true);
+    await this.closeAll({ propertyId, bookingId: Not(winningBookingId) }, 'The home was rented', () => true);
   }
 
   /**
@@ -666,11 +752,14 @@ export class ViewingsService {
   // ─── Background: close stale things ──────────────────────
 
   /**
-   * Requests not confirmed 12h before close with a refund; unanswered
-   * "did you see it" counts as done after 24h. Run on a schedule.
+   * Unpaid times are let go after 30 minutes; requests not confirmed 12h
+   * before close with a refund; unanswered "did you see it" counts as done
+   * after 24h. Run on a schedule.
    */
   @Cron('*/15 * * * *', { name: 'viewings-sweep' })
   async sweep(now = new Date()) {
+    const released = await this.releaseOldHolds();
+    await this.retryRefunds();
     const stale = await this.viewings.find({ where: { status: ViewingStatus.REQUESTED } });
     for (const v of stale.filter((x) => !canBook(x.startsAt, now)))
       await this.cancelAndRefund(v, 'Not confirmed in time', true);
@@ -680,7 +769,42 @@ export class ViewingsService {
       v.tenantAnswerBy = null;
       await this.earn(v);
     }
-    return { closed: stale.length, settled: waiting.length };
+    return { released, closed: stale.length, settled: waiting.length };
+  }
+
+  /** The database works out the age, so the server's time zone can't skew it. */
+  private olderThan(minutes: number) {
+    return Raw((column) => `${column} < now() - make_interval(mins => :minutes)`, { minutes });
+  }
+
+  private async releaseOldHolds() {
+    const holds = await this.viewings.find({
+      where: { status: ViewingStatus.AWAITING_PAYMENT, createdAt: this.olderThan(HOLD_MINUTES) },
+    });
+    let released = 0;
+    for (const v of holds) {
+      try {
+        // Ask Paystack first, in case the tenant paid and we never heard.
+        if (v.paymentReference) await this.confirmPayment(v.paymentReference);
+        if (await this.releaseHold(v.id, 'Not paid for in time')) released++;
+      } catch (err) {
+        this.logger.warn(`Could not check unpaid viewing ${v.id}, trying again later: ${err.message}`);
+      }
+    }
+    return released;
+  }
+
+  /** Refunds Paystack turned down or never answered. */
+  private async retryRefunds() {
+    const owed = await this.viewings.find({
+      where: {
+        status: ViewingStatus.CANCELLED,
+        paidAt: IsNull(),
+        paystackTransactionId: Not(IsNull()),
+        updatedAt: this.olderThan(10),
+      },
+    });
+    for (const v of owed) await this.sendRefund(v.id, v.paystackTransactionId!);
   }
 
   private async notify(to: string | undefined, subject: string, lines: string[]) {

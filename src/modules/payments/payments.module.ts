@@ -24,6 +24,8 @@ import { MailModule } from '@/modules/mail/mail.module';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { RefundsController } from '@/modules/refunds/refunds.controller';
+import { CancellationsController } from '@/modules/refunds/cancellations.controller';
+import { CancellationsService } from '@/modules/refunds/cancellations.service';
 import { AgentsModule } from '@/modules/agents/agents.module';
 import { PricingModule } from '@/modules/pricing/pricing.module';
 import { ViewingsModule } from '@/modules/viewings/viewings.module';
@@ -54,12 +56,14 @@ import { ViewingsModule } from '@/modules/viewings/viewings.module';
     PaymentsController,
     PaystackWebhookController,
     RefundsController,
+    CancellationsController,
   ],
   providers: [
     PaymentsService,
     PaystackWebhookService,
     RefundsService,
     PayoutsService,
+    CancellationsService,
   ],
   exports: [PaymentsService, PaystackModule, RefundsService, PayoutsService],
 })

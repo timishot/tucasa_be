@@ -9,8 +9,8 @@ export class BookingExpiryService {
   constructor(private readonly bookingsService: BookingsService) {}
 
   /**
-   * Cron 1: Expire CONFIRMED bookings whose 2-day payment window passed.
-   * Runs every hour so the 2-day window is respected within ~1 hour.
+   * Cron 1: Expire CONFIRMED bookings whose 7-day payment window passed.
+   * Runs every hour so the 7-day window is respected within ~1 hour.
    */
   @Cron(CronExpression.EVERY_HOUR, {
     name: 'payment-window-expiry',

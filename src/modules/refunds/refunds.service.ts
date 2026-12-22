@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Not, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Not, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import {
   LedgerAccountCode,
@@ -88,11 +88,17 @@ export class RefundsService {
     ).map((a) => a.id);
     await this.payouts.assertNoTransferInFlight(shareIds);
 
+    // Sending again a refund for a tenant who cancelled: TuCasa still keeps its fee.
+    const keptKobo = await this.serviceFeeKept(paymentId);
+    const amountKobo = Number(payment.amountKobo) - keptKobo;
+
     const wasWinner = payment.status === PaymentStatus.SUCCESS;
     let paystackRefundId: string | null = null;
     if (dto.method === 'paystack') {
       try {
-        paystackRefundId = (await this.paystack.refund(payment.paystackReference)).refundId;
+        paystackRefundId = (
+          await this.paystack.refund(payment.paystackReference, keptKobo ? amountKobo : undefined)
+        ).refundId;
       } catch (err) {
         this.logger.error(`Refund failed for ${payment.reference}: ${err.message}`);
         throw new BadRequestException(`Paystack refused the refund: ${err.message}`);
@@ -103,10 +109,11 @@ export class RefundsService {
       this.refundRepo.create({
         paymentId,
         bookingId: payment.bookingId,
-        reference: `RF-${randomBytes(5).toString('hex').toUpperCase()}`,
+        reference: this.newReference(),
         paystackRefundReference:
           dto.method === 'paystack' ? paystackRefundId! : dto.reference!.trim(),
-        amountKobo: payment.amountKobo,
+        amountKobo,
+        serviceFeeKeptKobo: keptKobo,
         reason: dto.reason.trim(),
         // Paystack confirms by webhook; a manual transfer is already done.
         status: dto.method === 'paystack' ? RefundStatus.PROCESSING : RefundStatus.SUCCESS,
@@ -120,7 +127,7 @@ export class RefundsService {
     payment.status = PaymentStatus.REVERSED;
     payment.failureReason = `Refunded (${refund.reference}): ${dto.reason.trim()}`;
     await this.paymentRepo.save(payment);
-    await this.payments.reverseAllocations(payment.id, dto.reason.trim());
+    await this.payments.reverseAllocations(payment.id, dto.reason.trim(), keptKobo > 0);
     await this.settleRefundLedger(payment.id, refund);
     if (wasWinner) await this.releaseProperty(payment.bookingId, dto.reason.trim());
 
@@ -128,12 +135,62 @@ export class RefundsService {
     return refund;
   }
 
+  newReference() {
+    return `RF-${randomBytes(5).toString('hex').toUpperCase()}`;
+  }
+
+  /** What TuCasa keeps of this payment because the tenant cancelled; 0 for every other refund. */
+  async serviceFeeKept(paymentId: string): Promise<number> {
+    const latest = await this.latest(paymentId);
+    return Number(latest?.serviceFeeKeptKobo ?? 0);
+  }
+
+  private latest(paymentId: string) {
+    return this.refundRepo.findOne({ where: { paymentId }, order: { createdAt: 'DESC' } });
+  }
+
+  /** Ask Paystack to send a refund we've already recorded. If it can't, an admin takes over. */
+  async sendToPaystack(refund: Refund, payment: Payment) {
+    let refundId: string;
+    try {
+      ({ refundId } = await this.paystack.refund(payment.paystackReference, Number(refund.amountKobo)));
+    } catch (err) {
+      this.logger.error(`Refund ${refund.reference} not sent: ${err.message}`);
+      await this.needsAttention(refund, `Paystack didn't take the refund: ${err.message}.`);
+      return;
+    }
+    // Only the reference: Paystack's webhook may already have set the status.
+    await this.refundRepo.update(refund.id, { paystackRefundReference: refundId });
+    await this.settleRefundLedger(payment.id, refund);
+  }
+
+  /** Puts a refund that didn't go out on the admin's "Waiting for a refund" list. */
+  async needsAttention(refund: Refund, reason: string) {
+    const { affected } = await this.refundRepo.update(
+      { id: refund.id, status: RefundStatus.PROCESSING },
+      { status: RefundStatus.FAILED, failureReason: reason, processedAt: new Date() },
+    );
+    if (!affected) return;
+    await this.paymentRepo.update(
+      { id: refund.paymentId, status: PaymentStatus.REVERSED },
+      { status: PaymentStatus.REQUIRES_REVIEW, failureReason: `${reason} Refund required.` },
+    );
+  }
+
   /**
    * reverseAllocations moved each earned share into REFUND_PAYABLE; the
    * money leaving to the tenant clears it against the Paystack balance.
    */
-  private async settleRefundLedger(paymentId: string, refund: Refund) {
-    const rows = await this.dataSource
+  private settleRefundLedger(paymentId: string, refund: Refund) {
+    return this.dataSource.transaction(async (em) => {
+      // One at a time per payment, so Paystack's webhook and our own call never both write it.
+      await em.findOne(Payment, { where: { id: paymentId }, lock: { mode: 'pessimistic_write' } });
+      await this.settleRefundLedgerIn(em, paymentId, refund);
+    });
+  }
+
+  private async settleRefundLedgerIn(em: EntityManager, paymentId: string, refund: Refund) {
+    const rows = await em
       .getRepository(LedgerEntry)
       .createQueryBuilder('l')
       .select(
@@ -153,7 +210,7 @@ export class RefundsService {
       metadata: { refund: refund.reference },
       description: `Refund ${refund.reference} sent to the tenant`,
     };
-    await this.dataSource.getRepository(LedgerEntry).save([
+    await em.getRepository(LedgerEntry).save([
       { ...base, accountCode: LedgerAccountCode.REFUND_PAYABLE, entryType: LedgerEntryType.DEBIT },
       { ...base, accountCode: LedgerAccountCode.PAYSTACK_CLEARING, entryType: LedgerEntryType.CREDIT },
     ]);
@@ -179,15 +236,16 @@ export class RefundsService {
 
   /** Paystack webhook: the refund reached the tenant, or failed. */
   async markGatewayResult(paymentId: string, ok: boolean, reason?: string) {
-    const refund = await this.refundRepo.findOne({
-      where: { paymentId, status: RefundStatus.PROCESSING },
-      order: { createdAt: 'DESC' },
+    const refund = await this.latest(paymentId);
+    // One we gave up on can still arrive: we may have missed Paystack's answer.
+    const open = ok ? [RefundStatus.PROCESSING, RefundStatus.FAILED] : [RefundStatus.PROCESSING];
+    if (!refund || !open.includes(refund.status)) return;
+    await this.refundRepo.update(refund.id, {
+      status: ok ? RefundStatus.SUCCESS : RefundStatus.FAILED,
+      processedAt: new Date(),
+      failureReason: (ok ? null : (reason ?? 'Paystack refund failed')) as string,
     });
-    if (!refund) return;
-    refund.status = ok ? RefundStatus.SUCCESS : RefundStatus.FAILED;
-    refund.processedAt = new Date();
-    if (!ok) refund.failureReason = reason ?? 'Paystack refund failed';
-    await this.refundRepo.save(refund);
+    if (ok) await this.settleRefundLedger(paymentId, refund);
   }
 
   /** Admin list of refunds sent or on their way. */

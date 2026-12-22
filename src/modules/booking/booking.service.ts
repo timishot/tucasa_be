@@ -521,9 +521,11 @@ import {
   UpdateBookingStatusDto,
 } from '@/common/dto/booking.dto';
 import { PagedResponseDto } from '@/common/dto/paged.response.dto';
-
-// After a yes the tenant has 7 days to view and pay; first to pay wins.
-const PAYMENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+import {
+  PAYMENT_WINDOW_DAYS,
+  PAYMENT_WINDOW_MS,
+  statusChangeProblem,
+} from './booking-rules';
 
 @Injectable()
 export class BookingsService {
@@ -746,6 +748,11 @@ export class BookingsService {
   ): Promise<Booking> {
     const booking = await this.findById(id);
 
+    const problem = statusChangeProblem(booking.status, dto.status);
+    if (problem) throw new BadRequestException(problem);
+
+    const changes: Partial<Booking> = { status: dto.status };
+
     if (dto.status === BookingStatus.CONFIRMED) {
       const property = await this.propertyRepo.findOne({
         where: { id: booking.propertyId },
@@ -756,22 +763,38 @@ export class BookingsService {
         );
       }
 
-      booking.confirmedAt = new Date();
-      booking.confirmedBy = adminId;
-      booking.paymentWindowExpiresAt = new Date(Date.now() + PAYMENT_WINDOW_MS);
+      changes.confirmedAt = new Date();
+      changes.confirmedBy = adminId;
+      changes.paymentWindowExpiresAt = new Date(Date.now() + PAYMENT_WINDOW_MS);
     }
 
     if (dto.status === BookingStatus.CANCELLED) {
-      booking.cancelledAt = new Date();
-      booking.cancellationReason = dto.cancellationReason || null;
+      changes.cancelledAt = new Date();
+      changes.cancellationReason = dto.cancellationReason || null;
     }
 
-    if (dto.status === BookingStatus.COMPLETED) {
-      booking.completedAt = new Date();
-    }
+    return this.applyChange(booking, changes);
+  }
 
-    booking.status = dto.status;
-    return this.bookingRepo.save(booking);
+  /**
+   * Saves a status change only if nothing else changed the request since it
+   * was read, so a cancellation can't overwrite a payment landing at the same
+   * moment (or the other way round).
+   */
+  private async applyChange(
+    booking: Booking,
+    changes: Partial<Booking>,
+  ): Promise<Booking> {
+    const { affected } = await this.bookingRepo.update(
+      { id: booking.id, status: booking.status },
+      changes as any,
+    );
+    if (!affected) {
+      throw new ConflictException(
+        'This request has just changed. Refresh the page and try again.',
+      );
+    }
+    return Object.assign(booking, changes);
   }
 
   /**
@@ -789,16 +812,17 @@ export class BookingsService {
     if (!booking.confirmedBy || booking.confirmedBy === userId) {
       throw new BadRequestException("Only your agent's yes can be undone");
     }
-    booking.status = BookingStatus.CANCELLED;
-    booking.cancelledAt = new Date();
-    // What the tenant sees; the reason and note are for the agent and admin.
-    booking.cancellationReason = 'The landlord has decided not to go ahead';
-    booking.undoneAt = new Date();
-    booking.undoneBy = userId;
-    booking.undoReason = reason;
-    booking.undoNote = note?.trim() || null;
-    booking.paymentWindowExpiresAt = null;
-    return this.bookingRepo.save(booking);
+    return this.applyChange(booking, {
+      status: BookingStatus.CANCELLED,
+      cancelledAt: new Date(),
+      // What the tenant sees; the reason and note are for the agent and admin.
+      cancellationReason: 'The landlord has decided not to go ahead',
+      undoneAt: new Date(),
+      undoneBy: userId,
+      undoReason: reason,
+      undoNote: note?.trim() || null,
+      paymentWindowExpiresAt: null,
+    });
   }
 
   async cancelBooking(
@@ -821,11 +845,11 @@ export class BookingsService {
       );
     }
 
-    booking.status = BookingStatus.CANCELLED;
-    booking.cancelledAt = new Date();
-    booking.cancellationReason = reason || null;
-
-    return this.bookingRepo.save(booking);
+    return this.applyChange(booking, {
+      status: BookingStatus.CANCELLED,
+      cancelledAt: new Date(),
+      cancellationReason: reason || null,
+    });
   }
 
   async getPropertyStats(propertyId: string): Promise<{
@@ -962,31 +986,24 @@ export class BookingsService {
   // ═════════════════════════════════════════════════════════════
 
   /**
-   * Cron 1: Expire CONFIRMED bookings whose 2-day payment window passed.
+   * Cron 1: Expire CONFIRMED bookings whose 7-day payment window passed.
    */
   async expireOverduePaymentWindows(): Promise<number> {
-    const now = new Date();
-
-    const overdue = await this.bookingRepo.find({
-      where: {
+    // One conditional update, so a request paid at this moment is left alone.
+    const { affected } = await this.bookingRepo.update(
+      {
         status: BookingStatus.CONFIRMED,
-        paymentWindowExpiresAt: LessThanOrEqual(now) as any,
+        paymentWindowExpiresAt: LessThanOrEqual(new Date()),
       },
-    });
-
-    if (overdue.length === 0) return 0;
-
-    for (const b of overdue) {
-      b.status = BookingStatus.EXPIRED;
-      b.cancellationReason =
-        'Payment not completed within 2 days. Booking expired — please rebook.';
-    }
-
-    await this.bookingRepo.save(overdue);
-    this.logger.log(
-      `Expired ${overdue.length} booking(s) — payment window passed`,
+      {
+        status: BookingStatus.EXPIRED,
+        cancellationReason: `Not paid within ${PAYMENT_WINDOW_DAYS} days, so the approval ended. You can ask again if the home is still free.`,
+      },
     );
-    return overdue.length;
+    if (affected) {
+      this.logger.log(`Expired ${affected} booking(s) — payment window passed`);
+    }
+    return affected ?? 0;
   }
 
   /**

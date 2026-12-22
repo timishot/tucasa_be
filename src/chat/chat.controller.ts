@@ -19,7 +19,7 @@
 //   CreateConversationDto,
 // } from '@/common/dto/message.dto';
 // import { AuthGuard } from '@thallesp/nestjs-better-auth';
-import { toPublicUser } from '@/common/utils/public-views';
+import { toChatItem, toPublicUser } from '@/common/utils/public-views';
 //
 // @Controller('chat')
 // @UseGuards(AuthGuard)
@@ -201,6 +201,7 @@ export class ChatController {
           participantOne: toPublicUser(conv.participantOne),
           participantTwo: toPublicUser(conv.participantTwo),
           otherParticipant: toPublicUser(otherParticipant),
+          item: toChatItem(conv.item),
           unreadCount,
         };
       }),
@@ -229,6 +230,7 @@ export class ChatController {
       ...conversation,
       participantOne: toPublicUser(conversation.participantOne),
       participantTwo: toPublicUser(conversation.participantTwo),
+      item: toChatItem(conversation.item),
       otherParticipant: toPublicUser(otherParticipant),
     };
   }

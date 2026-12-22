@@ -457,11 +457,13 @@ export class BookingsController {
     return this.mapToResponseDto(booking);
   }
 
-  /** The tenant sees which agent handles their booking. */
+  /** The tenant sees which agent handles their booking; everyone else, the agent's share of the rent. */
   private async withAgent(booking: any, user: Users): Promise<BookingResponseDto> {
     const dto = this.mapToResponseDto(booking);
     if (booking.userId === user.id) {
       dto.agent = await this.agentsService.contactForBooking(booking);
+    } else {
+      dto.agentShare = await this.agentsService.shareForBooking(booking);
     }
     return dto;
   }
@@ -728,6 +730,9 @@ export class BookingsController {
       dto,
       user.id,
     );
+    if (dto.status === BookingStatus.CANCELLED) {
+      await this.viewingsService.cancelForBooking(id, 'landlord');
+    }
     if (user.role === Role.AGENT) {
       void this.agentsService.notifyAgentAnswered(id, user, dto.status);
     }
@@ -749,7 +754,7 @@ export class BookingsController {
       throw new NotFoundException('Booking not found');
     }
     const updated = await this.bookingsService.undoApproval(booking, user.id, dto.reason, dto.note);
-    await this.viewingsService.cancelForBooking(booking.id, 'The landlord decided not to go ahead');
+    await this.viewingsService.cancelForBooking(booking.id, 'landlord');
     void this.agentsService.notifyApprovalUndone(booking.id, dto.reason, dto.note);
     return this.mapToResponseDto(updated);
   }
@@ -772,6 +777,7 @@ export class BookingsController {
       user.id,
       reason,
     );
+    await this.viewingsService.cancelForBooking(id, 'tenant');
     return this.mapToResponseDto(booking);
   }
 

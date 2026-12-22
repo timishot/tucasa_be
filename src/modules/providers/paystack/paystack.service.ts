@@ -267,7 +267,8 @@ export class PaystackService {
     }
   }
 
-  async refund(transactionId: string): Promise<{ refundId: string }> {
+  /** Refund a transaction, or only `amountKobo` of it. */
+  async refund(transactionId: string, amountKobo?: number): Promise<{ refundId: string }> {
     this.logger.log(
       `Initiating Paystack refund for transaction ${transactionId}`,
     );
@@ -279,6 +280,7 @@ export class PaystackService {
     try {
       const response = await this.client.refund.create({
         transaction: transactionId,
+        ...(amountKobo !== undefined && { amount: amountKobo }),
       });
 
       if (!response?.status || !response?.data?.id) {

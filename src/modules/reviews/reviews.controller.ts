@@ -50,6 +50,16 @@ export class ReviewsController {
     return this.reviews.save(this.reviews.create({ ...parts, rating, body: text, bookingId: booking.id, propertyId: booking.propertyId, tenantUserId: user.id }));
   }
 
+  /** The reviews the signed-in person has written, so we don't ask them twice. */
+  @Get('reviews/mine')
+  written(@CurrentUser() user: Users) {
+    return this.reviews.find({
+      where: { tenantUserId: user.id },
+      select: ['id', 'bookingId', 'cleanliness', 'accuracy', 'responsiveness', 'value', 'body', 'reply', 'createdAt'],
+      order: { createdAt: 'DESC' },
+    });
+  }
+
   private async homeIds(userId: string) {
     const landlord = await this.landlords.findOne({ where: { userId } });
     if (!landlord) return new Map<string, Property>();

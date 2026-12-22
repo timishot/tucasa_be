@@ -1087,7 +1087,13 @@ export class AgentsService {
    * The agent who looks after a home right now, if any. On these homes only
    * the agent answers requests and shows the home; the landlord can view.
    */
-  async agentLookingAfter(propertyId: string): Promise<{ userId: string; agentId: string; email: string; name: string | null } | null> {
+  async agentLookingAfter(propertyId: string): Promise<{
+    userId: string;
+    agentId: string;
+    email: string;
+    name: string | null;
+    commissionPct: number;
+  } | null> {
     const property = await this.propertyRepo.findOne({
       where: { id: propertyId },
       select: { id: true, landlordId: true },
@@ -1102,7 +1108,13 @@ export class AgentsService {
       (x) => x.agent && x.permissions?.bookings && (!x.propertyIds?.length || x.propertyIds.includes(propertyId)),
     );
     if (!a?.agent) return null;
-    return { userId: a.agent.userId, agentId: a.agent.id, email: a.agent.user?.email, name: a.agent.user?.name ?? null };
+    return {
+      userId: a.agent.userId,
+      agentId: a.agent.id,
+      email: a.agent.user?.email,
+      name: a.agent.user?.name ?? null,
+      commissionPct: a.commissionPct,
+    };
   }
 
   // ─── Money: the agent's cut of the landlord's rent ─────────
@@ -1140,6 +1152,24 @@ export class AgentsService {
       assignmentId: assignment.id,
       commissionPct: assignment.commissionPct,
     };
+  }
+
+  /**
+   * The agent's share to show the landlord on a booking: what the payment
+   * will take once someone has said yes, or before that, what the agent
+   * looking after the home would earn by saying yes.
+   */
+  async shareForBooking(
+    booking: Pick<Booking, 'confirmedBy' | 'confirmedAt' | 'propertyId'>,
+  ): Promise<{ name: string | null; pct: number } | null> {
+    if (!booking.confirmedBy) {
+      const agent = await this.agentLookingAfter(booking.propertyId);
+      return agent && agent.commissionPct > 0 ? { name: agent.name, pct: agent.commissionPct } : null;
+    }
+    const cut = await this.agentCutForBooking(booking);
+    if (!cut) return null;
+    const agent = await this.agentRepo.findOne({ where: { id: cut.agentId }, relations: ['user'] });
+    return { name: agent?.user?.name ?? null, pct: cut.commissionPct };
   }
 
   private commissionView(a: PaymentAllocation & { payment?: Payment }) {

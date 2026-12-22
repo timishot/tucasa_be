@@ -1,3 +1,5 @@
+import type { MarketItem } from '@entities/marketplace/market-item.entity';
+
 // Public projections of user-related records.
 //
 // Several endpoints return entities with their `user` relation loaded. The
@@ -51,4 +53,10 @@ export function toPublicProperty<T extends { landlord?: any; latitude?: any; lon
   const located = { ...property, latitude: roughly(property.latitude), longitude: roughly(property.longitude) };
   if (property.landlord === undefined) return located;
   return { ...located, landlord: toPublicLandlord(property.landlord) };
+}
+
+/** The Marketplace item a chat is about. The buyer and meet-up stay with the seller. */
+export function toChatItem(item?: MarketItem | null) {
+  if (!item) return null;
+  return { id: item.id, title: item.title, price: item.price, photo: item.photos[0] ?? null, status: item.status, sellerId: item.sellerId };
 }

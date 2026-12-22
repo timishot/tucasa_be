@@ -191,21 +191,20 @@ export const createAuthConfig = (
       jwt(),
       multiSession(),
       phoneNumber({
-        sendOTP: async ({ phoneNumber, code }, ctx) => {
-          console.log(`Sending OTP ${code} to phone number ${phoneNumber}`);
+        // Full international form only, so one number can't be saved two ways.
+        phoneNumberValidator: (phoneNumber) => /^\+[1-9]\d{9,14}$/.test(phoneNumber),
+        // Codes and numbers are never logged: anyone reading the logs could use them.
+        sendOTP: async ({ phoneNumber }) => {
           await twilioService.sendOTP(phoneNumber);
         },
-        verifyOTP: async ({ phoneNumber, code }, ctx) => {
-          console.log(`Verifying OTP ${code} for phone number ${phoneNumber}`);
+        verifyOTP: async ({ phoneNumber, code }) => {
           const verificationResult = await twilioService.verifyOTP(
             phoneNumber,
             code,
           );
           if (verificationResult.status === 'approved') {
-            console.log('OTP verified successfully');
             return true;
           } else {
-            console.log('OTP verification failed:', verificationResult);
             return false;
           }
         },

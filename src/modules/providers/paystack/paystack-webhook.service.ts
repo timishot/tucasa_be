@@ -149,8 +149,12 @@ export class PaystackWebhookService {
             payment.status = PaymentStatus.REVERSED;
             payment.failureReason = `Refund confirmed by Paystack at ${new Date().toISOString()}`;
             await this.paymentRepo.save(payment);
-            // No share of a refunded payment applies any more.
-            await this.paymentsService.reverseAllocations(payment.id, 'Paystack refund processed');
+            // No share applies any more, except TuCasa's fee when the tenant cancelled.
+            await this.paymentsService.reverseAllocations(
+              payment.id,
+              'Paystack refund processed',
+              (await this.refunds.serviceFeeKept(payment.id)) > 0,
+            );
             await this.refunds.markGatewayResult(payment.id, true);
           }
           break;

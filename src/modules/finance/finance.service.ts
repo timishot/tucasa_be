@@ -28,6 +28,7 @@ import { Landlord } from '@entities/landlord/landlord.entity';
 import { Property } from '@entities/property/property.entity';
 import { AgentProfile } from '@entities/agent/agent-profile.entity';
 import { Users } from '@database/entities';
+import { nairaFromKobo, personName } from '@/common/utils/format';
 import { shareStage } from '@/common/utils/working-days';
 import {
   AdminLedgerQueryDto,
@@ -40,11 +41,6 @@ import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { transferView } from '@/modules/agents/agents.service';
 import { getAllowedOrigins } from '@/config/origins.config';
 import { Role } from '@/common/enums/role.enum';
-
-type Person = Pick<Users, 'firstName' | 'lastName' | 'name' | 'email'> | null | undefined;
-
-const personName = (u: Person) =>
-  ([u?.firstName, u?.lastName].filter(Boolean).join(' ') || u?.name || '').trim() || null;
 
 const propertyLabel = (p?: Property | null) =>
   p ? p.address || [p.street, p.lga, p.state].filter(Boolean).join(', ') || 'Property' : null;
@@ -120,6 +116,11 @@ export class FinanceService {
       .where('r.status IN (:...s)', { s: LIVE_REFUND })
       .getRawOne<{ amount: string; count: string }>();
 
+    const due = await this.ds
+      .getRepository(Payment)
+      .find({ where: { status: PaymentStatus.REQUIRES_REVIEW }, select: { id: true } });
+    const keptFromDue = [...(await this.feesKept(due.map((p) => p.id))).values()].reduce((t, k) => t + k, 0);
+
     return {
       collectedKobo: Number(status(PaymentStatus.SUCCESS)?.amount ?? 0),
       paidCount: Number(status(PaymentStatus.SUCCESS)?.count ?? 0),
@@ -138,7 +139,7 @@ export class FinanceService {
       },
       refunds: {
         dueCount: Number(status(PaymentStatus.REQUIRES_REVIEW)?.count ?? 0),
-        dueKobo: Number(status(PaymentStatus.REQUIRES_REVIEW)?.amount ?? 0),
+        dueKobo: Number(status(PaymentStatus.REQUIRES_REVIEW)?.amount ?? 0) - keptFromDue,
         refundedCount: Number(refunded?.count ?? 0),
         refundedKobo: Number(refunded?.amount ?? 0),
       },
@@ -159,12 +160,24 @@ export class FinanceService {
       .leftJoinAndSelect('landlord.user', 'landlordUser');
   }
 
-  private paymentRow(p: Payment) {
+  /** Service fees TuCasa keeps because the tenant cancelled, by payment. */
+  private async feesKept(paymentIds: string[]) {
+    const rows = paymentIds.length
+      ? await this.ds.getRepository(Refund).find({ where: { paymentId: In(paymentIds) } })
+      : [];
+    const kept = new Map<string, number>();
+    for (const r of rows) kept.set(r.paymentId, Math.max(kept.get(r.paymentId) ?? 0, Number(r.serviceFeeKeptKobo)));
+    return kept;
+  }
+
+  private paymentRow(p: Payment, feeKeptKobo = 0) {
     return {
       id: p.id,
       reference: p.reference,
       gatewayReference: p.paystackReference ?? null,
       amountKobo: Number(p.amountKobo),
+      /** What a refund would send: less than was paid if the tenant cancelled. */
+      refundableKobo: Number(p.amountKobo) - feeKeptKobo,
       currency: p.currency,
       status: p.status,
       channel: p.channel,
@@ -200,7 +213,8 @@ export class FinanceService {
       );
     }
     const [rows, total] = await qb.skip((page - 1) * limit).take(limit).getManyAndCount();
-    return { items: rows.map((p) => this.paymentRow(p)), total, page, limit };
+    const kept = await this.feesKept(rows.map((p) => p.id));
+    return { items: rows.map((p) => this.paymentRow(p, kept.get(p.id))), total, page, limit };
   }
 
   async paymentDetail(id: string) {
@@ -222,7 +236,7 @@ export class FinanceService {
 
     const liveRefund = refunds.find((r) => LIVE_REFUND.includes(r.status));
     return {
-      ...this.paymentRow(payment),
+      ...this.paymentRow(payment, (await this.feesKept([id])).get(id)),
       feesKobo: typeof payment.gatewayResponse?.fees === 'number' ? payment.gatewayResponse.fees : null,
       canRefund:
         [PaymentStatus.SUCCESS, PaymentStatus.REQUIRES_REVIEW].includes(payment.status) && !liveRefund,
@@ -531,9 +545,7 @@ export class FinanceService {
     try {
       const landlord = await this.ds.getRepository(Landlord).findOne({ where: { id: landlordId }, relations: ['user'] });
       if (!landlord?.user?.email) return;
-      const amount = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(
-        amountKobo / 100,
-      );
+      const amount = nairaFromKobo(amountKobo);
       const site = process.env.FRONTEND_URL ?? getAllowedOrigins()[0];
       await this.mail.sendAgentNotice(
         landlord.user.email,

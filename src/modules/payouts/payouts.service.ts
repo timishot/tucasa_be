@@ -25,6 +25,7 @@ import { Landlord } from '@entities/landlord/landlord.entity';
 import { AgentProfile } from '@entities/agent/agent-profile.entity';
 import { Users } from '@database/entities';
 import { HostPayout, Viewing, ViewingStatus } from '@database/entities/viewing/viewing.entity';
+import { nairaFromKobo as naira, personName } from '@/common/utils/format';
 import { shareStage } from '@/common/utils/working-days';
 import { MailService } from '@/modules/mail/mail.service';
 import {
@@ -49,11 +50,7 @@ const RECOVERABLE: Partial<Record<AllocationType, LedgerAccountCode>> = {
   AGENT_COMMISSION: LedgerAccountCode.AGENT_COMMISSION_RECOVERABLE,
 };
 
-const naira = (kobo: number) =>
-  new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(kobo / 100);
-
-const personName = (u?: Users | null) =>
-  ([u?.firstName, u?.lastName].filter(Boolean).join(' ') || u?.name || '').trim() || 'there';
+const greetingName = (u?: Users | null) => personName(u) ?? 'there';
 
 type Beneficiary = {
   kind: 'landlord' | 'agent';
@@ -415,7 +412,7 @@ export class PayoutsService {
     const e = b.entity;
     if (e.payoutRecipientCode) return e.payoutRecipientCode;
     const code = await this.paystack.createRecipient({
-      name: e.payoutAccountName || personName(b.user),
+      name: e.payoutAccountName || greetingName(b.user),
       accountNumber: e.payoutAccountNumber!,
       bankCode: e.payoutBankCode!,
     });
@@ -621,7 +618,7 @@ export class PayoutsService {
         b.user.email,
         `TuCasa sent you ${amount}`,
         [
-          `Hi ${personName(b.user)},`,
+          `Hi ${greetingName(b.user)},`,
           `TuCasa has sent ${amount} ${b.kind === 'landlord' ? 'of rent' : 'of commission'} to your bank account${acct}. It usually arrives within minutes. Reference: ${p.reference}.`,
         ],
         b.kind === 'landlord' ? { url: `${site}/landlord/dashboard`, label: 'See your rent' } : undefined,

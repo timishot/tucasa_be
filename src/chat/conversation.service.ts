@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { Conversation } from '@database/entities/message/conversation.entity';
 import { CreateConversationDto } from '@/common/dto/message.dto';
 import { Property } from '@database/entities/property/property.entity';
@@ -79,35 +79,38 @@ export class ConversationService {
     return this.propertyRepository.exists({ where: { id: propertyId, landlord: { userId } } });
   }
 
-  async createOrGet(
-    data: CreateConversationDto & { participantOneId: string },
-  ): Promise<Conversation> {
-    let conversation = await this.conversationRepository.findOne({
-      where: [
-        {
-          participantOneId: data.participantOneId,
-          participantTwoId: data.participantTwoId,
-          propertyId: data.propertyId,
-        },
-        {
-          participantOneId: data.participantTwoId,
-          participantTwoId: data.participantOneId,
-          propertyId: data.propertyId,
-        },
-      ],
-    });
-
-    if (!conversation) {
-      conversation = this.conversationRepository.create({
-        participantOneId: data.participantOneId,
-        participantTwoId: data.participantTwoId,
-        propertyId: data.propertyId,
-        isActive: true,
+  /** The chat between two people about a home or an item, started if they don't have one. */
+  async createOrGet(data: {
+    participantOneId: string;
+    participantTwoId: string;
+    propertyId?: string | null;
+    itemId?: string | null;
+  }): Promise<Conversation> {
+    const { participantOneId, participantTwoId } = data;
+    const propertyId = data.propertyId ?? null;
+    const itemId = data.itemId ?? null;
+    // An undefined value would drop the condition and match any chat they have.
+    const about = { propertyId: propertyId ?? IsNull(), itemId: itemId ?? IsNull() };
+    const find = () =>
+      this.conversationRepository.findOne({
+        where: [
+          { participantOneId, participantTwoId, ...about },
+          { participantOneId: participantTwoId, participantTwoId: participantOneId, ...about },
+        ],
       });
-      conversation = await this.conversationRepository.save(conversation);
-    }
 
-    return conversation;
+    const existing = await find();
+    if (existing) return existing;
+    try {
+      return await this.conversationRepository.save(
+        this.conversationRepository.create({ participantOneId, participantTwoId, propertyId, itemId, isActive: true }),
+      );
+    } catch (err) {
+      // Started at the same moment from another tab: use that one.
+      const theirs = await find();
+      if (theirs) return theirs;
+      throw err;
+    }
   }
 
   async getUserConversations(userId: string): Promise<Conversation[]> {
@@ -116,7 +119,7 @@ export class ConversationService {
         { participantOneId: userId, isActive: true },
         { participantTwoId: userId, isActive: true },
       ],
-      relations: ['property', 'participantOne', 'participantTwo'],
+      relations: ['property', 'item', 'participantOne', 'participantTwo'],
       order: { lastMessageAt: 'DESC', updatedAt: 'DESC' },
     });
   }
@@ -124,7 +127,7 @@ export class ConversationService {
   async findById(id: string): Promise<Conversation> {
     const conversation = await this.conversationRepository.findOne({
       where: { id },
-      relations: ['property', 'participantOne', 'participantTwo'],
+      relations: ['property', 'item', 'participantOne', 'participantTwo'],
     });
     if (!conversation) {
       throw new NotFoundException('Conversation not found');

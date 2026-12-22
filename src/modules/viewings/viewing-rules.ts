@@ -21,6 +21,8 @@ export const CREDIT_DAYS = 30;
 export const CHECKIN_OPENS_MIN = 30;
 /** The tenant has this long to answer "Did you see the home?". */
 export const TENANT_ANSWER_HOURS = 24;
+/** An unpaid time is held this long, then goes back to everyone else. */
+export const HOLD_MINUTES = 30;
 /** A home with this many paid viewings in 30 days and no rental is flagged. */
 export const FLAG_VIEWINGS = 8;
 export const FLAG_DAYS = 30;

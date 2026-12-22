@@ -55,6 +55,10 @@ export class Refund {
   @Column({ type: 'bigint' })
   amountKobo: number;
 
+  /** TuCasa's service fee, kept when the tenant cancels after paying. 0 = a full refund. */
+  @Column({ type: 'bigint', default: 0 })
+  serviceFeeKeptKobo: number;
+
   @Column({ type: 'text' })
   reason: string;
 

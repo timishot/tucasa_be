@@ -437,6 +437,10 @@ export class BookingResponseDto {
   @ApiPropertyOptional() approvedUntil?: Date | null;
   @ApiPropertyOptional() undone?: boolean;
 
+  /** Everyone but the tenant: what an agent takes from the landlord's rent, if one does. */
+  @ApiPropertyOptional()
+  agentShare?: { name: string | null; pct: number } | null;
+
   /** Tenant views: the agent handling this booking, if any. */
   @ApiPropertyOptional()
   agent?: {

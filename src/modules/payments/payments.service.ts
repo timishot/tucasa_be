@@ -8,7 +8,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository, Not, In } from 'typeorm';
+import { DataSource, EntityManager, Repository, Not, In } from 'typeorm';
 import { PricingService } from '@/modules/pricing/pricing.service';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
@@ -39,6 +39,13 @@ import { AgentsService } from '@/modules/agents/agents.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
 import { payoutAvailableAt, shareStage } from '@/common/utils/working-days';
 import { Landlord } from '@entities/landlord/landlord.entity';
+import { approvalCovers } from '@/modules/booking/booking-rules';
+
+/** An agent's share taken back by a refund, and whether they already had it. */
+export type ReversedAgentShare = { id: string; paidOut: boolean };
+
+/** Why money that reached Paystack didn't get the tenant the home. */
+export type NotWonCause = 'rented' | 'approval_ended' | 'duplicate' | 'refunded';
 
 @Injectable()
 export class PaymentsService {
@@ -103,7 +110,9 @@ export class PaymentsService {
       throw new BadRequestException('This booking has already been paid');
     }
 
-    // ── 4. NO OTHER booking for this property has been paid ────
+    // ── 4. Nobody is renting the home now ──────────────────────
+    // Only a tenancy that is still running blocks it: once a lease ends its
+    // booking expires, and the old payment must not stop the next tenant.
     const winningPayment = await this.paymentRepo
       .createQueryBuilder('payment')
       .innerJoin(Booking, 'booking', 'booking.id = payment.bookingId')
@@ -113,11 +122,14 @@ export class PaymentsService {
       .andWhere('payment.status = :status', {
         status: PaymentStatus.SUCCESS,
       })
+      .andWhere('booking.status = :tenancy', {
+        tenancy: BookingStatus.COMPLETED,
+      })
       .getOne();
 
-    if (winningPayment) {
+    if (winningPayment || booking.property.status === PropertyStatus.RENTED) {
       this.logger.warn(
-        `Blocking initialize — property ${booking.propertyId} already paid (${winningPayment.reference})`,
+        `Blocking initialize — property ${booking.propertyId} is rented (${winningPayment?.reference ?? 'no payment found'})`,
       );
       throw new BadRequestException(
         'This property has already been rented to another tenant.',
@@ -240,7 +252,7 @@ export class PaymentsService {
   async verifyAndConfirm(
     reference: string,
     source: PaymentEventSource,
-  ): Promise<{ status: string; paymentId?: string; bookingId?: string; reason?: string }> {
+  ): Promise<{ status: string; paymentId?: string; bookingId?: string; reason?: string; cause?: NotWonCause }> {
     const payment = await this.paymentRepo.findOne({ where: { reference } });
     if (!payment) throw new NotFoundException('Payment reference not found');
 
@@ -249,6 +261,17 @@ export class PaymentsService {
         `Payment ${reference} already SUCCESS, skipping re-processing`,
       );
       return { status: 'already_processed', paymentId: payment.id, bookingId: payment.bookingId };
+    }
+
+    // Already given back: checking it again must never win the home.
+    if (payment.status === PaymentStatus.REVERSED) {
+      return {
+        status: 'lost_race',
+        cause: 'refunded',
+        paymentId: payment.id,
+        bookingId: payment.bookingId,
+        reason: 'This payment was refunded',
+      };
     }
 
     let verifyResult;
@@ -300,20 +323,46 @@ export class PaymentsService {
     }
 
     // ── Atomic winner determination ────────────────────────────
-    let outcome: { won: boolean; reason?: string } = { won: false };
+    let outcome: { won: boolean; reason?: string; cause?: NotWonCause } = { won: false };
 
     await this.dataSource.transaction(async (manager) => {
-      const booking = await manager.findOne(Booking, {
+      const found = await manager.findOne(Booking, {
         where: { id: payment.bookingId },
       });
-      if (!booking) throw new NotFoundException('Booking not found');
+      if (!found) throw new NotFoundException('Booking not found');
 
       // Lock property row — serializes concurrent verifications
       const lockedProperty = await manager.findOne(Property, {
-        where: { id: booking.propertyId },
+        where: { id: found.propertyId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!lockedProperty) throw new NotFoundException('Property not found');
+
+      // Read again under a lock: the yes may have been taken back meanwhile.
+      const booking = await manager.findOne(Booking, {
+        where: { id: found.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!booking) throw new NotFoundException('Booking not found');
+
+      const lockedPayment = await manager.findOne(Payment, {
+        where: { id: payment.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!lockedPayment) throw new NotFoundException('Payment not found');
+      if (lockedPayment.status === PaymentStatus.SUCCESS) {
+        outcome = { won: true };
+        return;
+      }
+
+      if (booking.status === BookingStatus.COMPLETED) {
+        outcome = {
+          won: false,
+          cause: 'duplicate',
+          reason: 'This booking was already paid for',
+        };
+        return;
+      }
 
       if (lockedProperty.status === PropertyStatus.RENTED) {
         const winner = await manager.findOne(Booking, {
@@ -325,6 +374,7 @@ export class PaymentsService {
         });
         outcome = {
           won: false,
+          cause: 'rented',
           reason: `Property already rented to ${
             winner?.bookingReference || 'another tenant'
           }`,
@@ -332,13 +382,12 @@ export class PaymentsService {
         return;
       }
 
-      const lockedPayment = await manager.findOne(Payment, {
-        where: { id: payment.id },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!lockedPayment) throw new NotFoundException('Payment not found');
-      if (lockedPayment.status === PaymentStatus.SUCCESS) {
-        outcome = { won: true };
+      if (!approvalCovers(booking, verifyResult.paidAt || new Date())) {
+        outcome = {
+          won: false,
+          cause: 'approval_ended',
+          reason: `The approval had ended when the tenant paid (request is ${booking.status})`,
+        };
         return;
       }
 
@@ -369,6 +418,7 @@ export class PaymentsService {
         confirmedAt: booking.confirmedAt || new Date(),
         completedAt: new Date(),
         paymentWindowExpiresAt: null,
+        cancellationReason: null,
       });
 
       await manager.update(Property, booking.propertyId, {
@@ -419,23 +469,38 @@ export class PaymentsService {
 
     // ── LOSE: payment succeeded at Paystack, needs refund ──────
     this.logger.warn(
-      `Payment ${reference} LOST — ${outcome.reason}. Queued for refund.`,
+      `Payment ${reference} not accepted — ${outcome.reason}. Waiting for an admin to refund it.`,
     );
 
     payment.status = PaymentStatus.REQUIRES_REVIEW;
     payment.paystackReference = verifyResult.transactionId;
     payment.paidAt = verifyResult.paidAt || new Date();
-    payment.failureReason = `Lost race: ${outcome.reason}. Refund required.`;
+    payment.failureReason = `${outcome.reason}. Refund required.`;
     await this.paymentRepo.save(payment);
 
-    await this.dataSource.getRepository(Booking).update(payment.bookingId, {
-      status: BookingStatus.CANCELLED,
-      cancelledAt: new Date(),
-      cancellationReason: outcome.reason || 'Property rented to another tenant',
-    });
+    // Close the request if it is still open. One that was already closed
+    // keeps its own reason, and a paid one (a duplicate payment) stays paid.
+    const ended = outcome.cause === 'approval_ended';
+    await this.dataSource.getRepository(Booking).update(
+      {
+        id: payment.bookingId,
+        status: In([BookingStatus.PENDING, BookingStatus.CONFIRMED]),
+      },
+      ended
+        ? {
+            status: BookingStatus.EXPIRED,
+            cancellationReason: 'You paid after your approval ended.',
+          }
+        : {
+            status: BookingStatus.CANCELLED,
+            cancelledAt: new Date(),
+            cancellationReason: 'Property has been rented to another tenant',
+          },
+    );
 
     return {
       status: 'lost_race',
+      cause: outcome.cause,
       paymentId: payment.id,
       bookingId: payment.bookingId,
       reason: outcome.reason,
@@ -631,56 +696,73 @@ export class PaymentsService {
    * - never earned (lost-race payment: no ledger credit): marked refunded;
    * - earned, not paid out: its payable/revenue is debited into REFUND_PAYABLE;
    * - already paid out: booked as an amount to recover instead.
+   * With `keepServiceFee` (the tenant cancelled) TuCasa's share stays earned.
    */
-  async reverseAllocations(paymentId: string, reason: string): Promise<void> {
-    const agentShares: { id: string; paidOut: boolean }[] = [];
-    await this.dataSource.transaction(async (manager) => {
-      const allocations = await manager.find(PaymentAllocation, {
-        where: { paymentId },
-        lock: { mode: 'pessimistic_write' },
-      });
-      for (const a of allocations) {
-        if (a.status === AllocationStatus.REFUNDED) continue;
-        const account = this.accountFor(a.type);
-        const earned = await manager.exists(LedgerEntry, {
-          where: { paymentId, accountCode: account, entryType: LedgerEntryType.CREDIT },
-        });
-        const paidOut = a.status === AllocationStatus.RELEASED;
-        a.status = AllocationStatus.REFUNDED;
-        if (earned) {
-          a.refundedAt = new Date();
-          const base = {
-            bookingId: a.bookingId,
-            paymentId,
-            amountKobo: a.amountKobo,
-            metadata: { allocationId: a.id, type: a.type, reason },
-          };
-          await manager.save(
-            manager.create(LedgerEntry, [
-              {
-                ...base,
-                accountCode: paidOut ? this.recoverableFor(a.type) : account,
-                entryType: LedgerEntryType.DEBIT,
-                description: paidOut
-                  ? `${a.type} already paid out, to recover after refund of booking ${a.bookingId}`
-                  : `${a.type} reversed by refund of booking ${a.bookingId}`,
-              },
-              {
-                ...base,
-                accountCode: LedgerAccountCode.REFUND_PAYABLE,
-                entryType: LedgerEntryType.CREDIT,
-                description: `${a.type} returned to the refund of booking ${a.bookingId}`,
-              },
-            ]),
-          );
-          if (a.type === AllocationType.AGENT_COMMISSION) {
-            agentShares.push({ id: a.id, paidOut });
-          }
-        }
-        await manager.save(a);
-      }
+  async reverseAllocations(paymentId: string, reason: string, keepServiceFee = false): Promise<void> {
+    const agentShares = await this.dataSource.transaction((em) =>
+      this.reverseAllocationsIn(em, paymentId, reason, keepServiceFee),
+    );
+    this.tellAgentsReversed(agentShares);
+  }
+
+  /** The same inside the caller's transaction; call tellAgentsReversed once it commits. */
+  async reverseAllocationsIn(
+    manager: EntityManager,
+    paymentId: string,
+    reason: string,
+    keepServiceFee: boolean,
+  ): Promise<ReversedAgentShare[]> {
+    const agentShares: ReversedAgentShare[] = [];
+    const allocations = await manager.find(PaymentAllocation, {
+      where: { paymentId },
+      lock: { mode: 'pessimistic_write' },
     });
-    for (const s of agentShares) this.agents.notifyCommissionReversed(s.id, s.paidOut);
+    for (const a of allocations) {
+      if (a.status === AllocationStatus.REFUNDED) continue;
+      if (keepServiceFee && a.type === AllocationType.COMMISSION) continue;
+      const account = this.accountFor(a.type);
+      const earned = await manager.exists(LedgerEntry, {
+        where: { paymentId, accountCode: account, entryType: LedgerEntryType.CREDIT },
+      });
+      const paidOut = a.status === AllocationStatus.RELEASED;
+      a.status = AllocationStatus.REFUNDED;
+      if (earned) {
+        a.refundedAt = new Date();
+        const base = {
+          bookingId: a.bookingId,
+          paymentId,
+          amountKobo: a.amountKobo,
+          metadata: { allocationId: a.id, type: a.type, reason },
+        };
+        await manager.save(
+          manager.create(LedgerEntry, [
+            {
+              ...base,
+              accountCode: paidOut ? this.recoverableFor(a.type) : account,
+              entryType: LedgerEntryType.DEBIT,
+              description: paidOut
+                ? `${a.type} already paid out, to recover after refund of booking ${a.bookingId}`
+                : `${a.type} reversed by refund of booking ${a.bookingId}`,
+            },
+            {
+              ...base,
+              accountCode: LedgerAccountCode.REFUND_PAYABLE,
+              entryType: LedgerEntryType.CREDIT,
+              description: `${a.type} returned to the refund of booking ${a.bookingId}`,
+            },
+          ]),
+        );
+        if (a.type === AllocationType.AGENT_COMMISSION) {
+          agentShares.push({ id: a.id, paidOut });
+        }
+      }
+      await manager.save(a);
+    }
+    return agentShares;
+  }
+
+  tellAgentsReversed(shares: ReversedAgentShare[]) {
+    for (const s of shares) void this.agents.notifyCommissionReversed(s.id, s.paidOut);
   }
 
   // ═════════════════════════════════════════════════════════════
