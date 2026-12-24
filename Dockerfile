@@ -37,9 +37,9 @@ RUN npm ci --only=production && npm cache clean --force
 
 # Copy built application from development stage
 COPY --from=development /usr/src/app/dist ./dist
+COPY scripts/create-super-admin.mjs ./scripts/
 
-# Change ownership of the app directory
-RUN chown -R nestjs:nodejs /usr/src/app
+# It only reads these files, so they stay owned by root and it can't change its own code.
 USER nestjs
 
 # Expose port
@@ -50,4 +50,4 @@ ENV TZ=Africa/Nairobi
 ENTRYPOINT ["dumb-init", "--"]
 
 # Start the application
-CMD ["node", "dist/main.js"]
+CMD ["node", "dist/src/main.js"]

@@ -6,7 +6,11 @@
 
 **/.classpath
 **/.dockerignore
-**/.env
+**/.env*
+.config
+.logs
+yay
+scripts/samples
 **/.git
 **/.gitignore
 **/.project

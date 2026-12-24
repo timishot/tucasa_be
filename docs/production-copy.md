@@ -1,0 +1,50 @@
+# The production copy on this computer
+
+`https://tucasa.local` is a rehearsal for going live. It runs beside `https://dev.tucasa.local`
+and shares nothing with it but Traefik, which answers for both.
+
+| | Dev | Production copy |
+|---|---|---|
+| Set-up | `compose.yaml`, `.env` | `compose.prod.yaml`, `.env.prod` |
+| Database | `tu_casa_dev`, port 5433 | `tu_casa_prod`, port 5434, in its own Postgres |
+| Photos and IDs | `s3.dev.tucasa.local` | `s3.tucasa.local`, in its own MinIO |
+| Code | Whatever is in the folders, as you save | A finished build. It changes only when you update it |
+| Sign-in cookie | `better-auth` | `tucasa` (`COOKIE_PREFIX`) |
+
+Both files with secrets stay out of git. Dev has to be running, because its Traefik opens the door.
+
+## Once per computer
+
+Add the addresses, which needs your computer password:
+
+    echo "127.0.0.1 tucasa.local admin.tucasa.local agent.tucasa.local api.tucasa.local s3.tucasa.local" | sudo tee -a /etc/hosts
+
+Make the certificate, and list it in `.config/local/dynamic.yaml`:
+
+    cd .config/local/certs && mkcert -cert-file tucasa.local.pem -key-file tucasa.local-key.pem tucasa.local "*.tucasa.local"
+
+## Update it to the code you have now
+
+This builds what is in this folder and in the website folder (`WEBSITE_DIR` in `.env.prod`), so check
+both are on the branch you want first. New migrations run when the server starts.
+
+    docker compose -f compose.prod.yaml --env-file .env.prod up -d --build
+
+## The first super admin
+
+Asks for a name, email and password. It refuses once there is a super admin, who invites everyone else.
+
+    docker exec -it tucasa_prod-prod-api-1 node scripts/create-super-admin.mjs
+
+## Stop it, start it, read its log
+
+    docker compose -f compose.prod.yaml --env-file .env.prod stop
+    docker compose -f compose.prod.yaml --env-file .env.prod up -d
+    docker logs -f tucasa_prod-prod-api-1
+
+Never add `-v` to `down`: that deletes the production database and photos.
+
+## Before real people use TuCasa
+
+This copy opens only on this computer. Going live also needs online hosting, a real domain, a database
+with backups, live Paystack keys, a working email password, and `TWILIO_FROM` for texts.

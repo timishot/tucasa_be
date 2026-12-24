@@ -9,6 +9,9 @@
 //                  https://tucasa.com,https://www.tucasa.com,https://admin.tucasa.com,
 //                  https://agent.tucasa.com
 //   COOKIE_DOMAIN  e.g. .tucasa.com (shared by the site and admin subdomain)
+//   COOKIE_PREFIX  its own name for the sign-in cookies, e.g. tucasa. The browser also
+//                  sends production's cookies to dev.<the same domain>, so with one name
+//                  each site could read the other's. The website needs the same value.
 // In development they are optional and extend the local defaults below.
 //
 // Optional: COOKIE_SAME_SITE (lax | strict | none, default lax).
@@ -61,6 +64,9 @@ export function getCookieDomain(): string {
   }
   return DEV_COOKIE_DOMAIN;
 }
+
+/** The start of every sign-in cookie's name. The website's COOKIE_PREFIX must match. */
+export const getCookiePrefix = (): string => process.env.COOKIE_PREFIX?.trim() || 'better-auth';
 
 /**
  * SameSite for auth cookies. 'lax' (default) keeps them off requests made

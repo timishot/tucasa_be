@@ -19,6 +19,7 @@ import { ac, roles } from '@/lib/permissions';
 import {
   getAllowedOrigins,
   getCookieDomain,
+  getCookiePrefix,
   getCookieSameSite,
 } from '@/config/origins.config';
 
@@ -120,6 +121,7 @@ export const createAuthConfig = (
     },
     database: pool,
     advanced: {
+      cookiePrefix: getCookiePrefix(),
       database: {
         generateId: () => crypto.randomUUID(),
       },
