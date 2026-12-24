@@ -5,7 +5,7 @@ import { join } from 'path';
 export default registerAs('database', (): TypeOrmModuleOptions => {
   const synchronize =
     process.env.NODE_ENV !== 'production' &&
-    process.env.DB_SYNCHRONIZE !== 'false';
+    process.env.DB_SYNCHRONIZE === 'true';
 
   const config = {
     type: 'postgres',
@@ -16,10 +16,11 @@ export default registerAs('database', (): TypeOrmModuleOptions => {
     password: process.env.POSTGRESQL_PASSWORD || 'postgres',
     autoLoadEntities: true,
     // Auto-sync rewrites the schema to match the entities on every start,
-    // which can drop columns/data. Never in production; elsewhere it can be
-    // turned off with DB_SYNCHRONIZE=false.
+    // which can drop columns/data, and it misses what only the migrations add
+    // (some columns, tables, indexes and starter rows). Never in production;
+    // elsewhere it's off unless DB_SYNCHRONIZE=true.
     synchronize,
-    // Without auto-sync the schema comes from src/database/migrations, which
+    // Everywhere else the schema comes from src/database/migrations, which
     // run on start (see docs/database-migrations.md).
     migrations: [join(__dirname, '..', 'database', 'migrations', '*.{ts,js}')],
     migrationsRun: !synchronize,
