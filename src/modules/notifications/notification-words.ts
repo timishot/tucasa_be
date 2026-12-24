@@ -25,7 +25,8 @@ export function homeName(p?: { title?: string | null; listingType?: string | nul
 }
 
 const DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', weekday: 'short', day: 'numeric', month: 'short' });
-const TIME = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit', hour12: true });
+// h12, because with hour12 some versions of Node write noon as 0:00pm and midnight as 0:00am.
+const TIME = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: 'numeric', minute: '2-digit', hourCycle: 'h12' });
 
 /** "Wed 17 Dec, 10:20am", in Nigerian time wherever the server is. */
 export const whenInLagos = (d: Date) => `${DAY.format(d).replace(',', '')}, ${TIME.format(d).replace(' ', '').toLowerCase()}`;

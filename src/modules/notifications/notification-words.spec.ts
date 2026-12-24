@@ -11,6 +11,7 @@ describe('notification words', () => {
   it('gives times in Nigeria, whatever the server uses', () => {
     expect(whenInLagos(new Date('2025-12-17T09:20:00Z'))).toBe('Wed 17 Dec, 10:20am');
     expect(whenInLagos(new Date('2025-12-17T23:30:00Z'))).toBe('Thu 18 Dec, 12:30am');
+    expect(whenInLagos(new Date('2025-12-17T11:00:00Z'))).toBe('Wed 17 Dec, 12:00pm');
   });
 
   it('follows the switches, and the usual choices until someone changes them', () => {
