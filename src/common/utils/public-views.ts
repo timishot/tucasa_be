@@ -1,4 +1,5 @@
 import type { MarketItem } from '@entities/marketplace/market-item.entity';
+import { PropertyStatus, type Property } from '@entities/property/property.entity';
 
 // Public projections of user-related records.
 //
@@ -59,6 +60,36 @@ export function toPublicProperty<T extends { landlord?: any; latitude?: any; lon
   for (const key of PRIVATE_TO_HOME) delete (located as Record<string, unknown>)[key];
   if (property.landlord === undefined) return located;
   return { ...located, landlord: toPublicLandlord(property.landlord) };
+}
+
+/** What someone who isn't logged in may see of a home. Anything not listed here stays private, new columns too. */
+const OPEN_TO_ALL = ['id', 'status', 'title', 'lga', 'state', 'country', 'listingType', 'propertyType', 'price', 'currency', 'period', 'verifiedAt', 'publishedAt', 'createdAt', 'updatedAt', 'nearby', 'spaceOverview', 'area', 'amenities', 'rentalConditions'] as const;
+
+/** A home for people who opened a shared link without logging in: no address, no exact pin, no account ids or files. */
+export function toOpenProperty(property: Property) {
+  const { landlord, media, rulesPreferences: rules } = property;
+  const photos = media?.imageUrls ?? [];
+  return {
+    ...Object.fromEntries(OPEN_TO_ALL.map((key) => [key, property[key] ?? null])),
+    latitude: roughly(property.latitude),
+    longitude: roughly(property.longitude),
+    rulesPreferences: rules ? { ...rules, guarantorFormUrl: null, rulesFileUrl: null, rulesFileName: null } : null,
+    // Someone lives in a rented home, so its rooms and tour are no longer for everyone.
+    media: !media
+      ? null
+      : property.status === PropertyStatus.RENTED
+        ? { imageUrls: photos.slice(0, 1) }
+        : { imageUrls: photos, videoUrl: media.videoUrl, youtubeUrl: media.youtubeUrl, photos360: media.photos360, floorPlanUrl: media.floorPlanUrl },
+    landlord: landlord && {
+      id: landlord.id,
+      type: landlord.type,
+      businessName: landlord.type === 'agency' ? (landlord.businessName ?? null) : null,
+      verifiedAt: landlord.verifiedAt ?? null,
+      about: landlord.user?.bio ?? null,
+      languages: landlord.user?.languages ?? null,
+      user: landlord.user && { firstName: landlord.user.firstName ?? null, name: landlord.user.name ?? null, image: landlord.user.image ?? null },
+    },
+  };
 }
 
 /** The Marketplace item a chat is about. The buyer and meet-up stay with the seller. */

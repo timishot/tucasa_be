@@ -24,11 +24,11 @@ import {
   UpdatePropertyDto,
   PropertyResponseDto,
 } from '@/common/dto/property.dto';
-import { Roles } from '@thallesp/nestjs-better-auth';
+import { OptionalAuth, Roles } from '@thallesp/nestjs-better-auth';
 import { Role as ROLE } from '@/common/enums/role.enum';
 import { OwnsProperty } from '@/common/guards/property-owner.guard';
 import { LandlordsService } from '@/modules/landords/landlords.service';
-import { toPublicProperty } from '@/common/utils/public-views';
+import { toOpenProperty, toPublicProperty } from '@/common/utils/public-views';
 import { PropertyStatus } from '@entities/property/property.entity';
 
 
@@ -126,7 +126,9 @@ export class PropertiesController {
     return this.propertiesService.findByLandlord(landlord.id, page, limit);
   }
 
+  /** Open to everyone, so a shared link works before logging in. They get less than people who are logged in. */
   @Get(':id')
+  @OptionalAuth()
   @Sees('properties', { item: 'home' })
   @ApiOperation({ summary: 'Get property by ID' })
   @ApiResponse({
@@ -135,13 +137,13 @@ export class PropertiesController {
     type: PropertyResponseDto,
   })
   @ApiResponse({ status: 404, description: 'Property not found' })
-  async findById(@Param('id') id: string, @CurrentUser() user: Users) {
+  async findById(@Param('id') id: string, @CurrentUser() user?: Users) {
     const property = await this.propertiesService.findById(id);
-    const isAdmin = user.role === ROLE.ADMIN;
-    const isOwner = property.landlord?.userId === user.id;
+    const isAdmin = user?.role === ROLE.ADMIN;
+    const isOwner = !!user && property.landlord?.userId === user.id;
     if (isAdmin || isOwner) return (await this.propertiesService.withNames([property]))[0];
     // The agent who listed a home, or looks after it, sees it before it's live too.
-    if (user.role === ROLE.AGENT && (await this.agents.homesOf(user.id)).includes(id)) return property;
+    if (user?.role === ROLE.AGENT && (await this.agents.homesOf(user.id)).includes(id)) return property;
 
     // Drafts / pending / inactive listings are visible to their owner and
     // admins only. Rented ones stay readable (tenants' booking pages).
@@ -151,6 +153,7 @@ export class PropertiesController {
     ) {
       throw new NotFoundException('Property not found');
     }
+    if (!user) return toOpenProperty(property);
     if (user.role === ROLE.TENANT) void this.propertiesService.seen(id, user.id).catch(() => undefined);
     return toPublicProperty(property);
   }
