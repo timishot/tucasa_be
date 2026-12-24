@@ -10,7 +10,7 @@ import { LANDLORD_ZONES, LANDLORD_ZONES_OF_USER, TENANT_ZONES } from '@/modules/
 import { StaffService } from '@/modules/staff/staff.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
 import type { LandlordsDto, UsersDto } from './desk.dto';
-import { checksAs, csv, day, Filter, homeAs, idCheckOf, like, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
+import { checksAs, csv, day, Filter, homeAs, idCheckOf, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
 import { HelpService } from './help.service';
 import { AGENT, BOOKING_STEP } from './booking-list.service';
 import { ZonesService } from './zones.service';
@@ -58,10 +58,7 @@ export class PeopleService {
     const f = new Filter().and(`u."role"::text IN ('tenant', 'landlord', 'agent')`).and(`u."deletedAt" IS NULL`);
     const zones = await this.zones.seen(me, q);
     if (zones) f.and(this.zones.people(ZONES, q), zones);
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`${NAME} ILIKE ? OR u."email" ILIKE ? OR u."phoneNumber" ILIKE ?`, s, s, s);
-    }
+    f.search(q.search, [NAME, 'u."email"'], 'u."phoneNumber"');
     this.byChecks(f, q.checks);
     if (tab && q.role) f.and(`u."role"::text = ?`, q.role);
     if (tab && q.suspended) f.and(`u."banned"`);
@@ -218,10 +215,7 @@ export class PeopleService {
     const f = new Filter().and(`u."deletedAt" IS NULL`);
     const zones = await this.zones.seen(me, q);
     if (zones) f.and(this.zones.people(LANDLORD_ZONES, q), zones);
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`${NAME} ILIKE ? OR u."email" ILIKE ? OR l."businessName" ILIKE ?`, s, s, s);
-    }
+    f.search(q.search, [NAME, 'u."email"', 'l."businessName"'], 'u."phoneNumber"');
     this.byChecks(f, q.checks);
     const run = `EXISTS (SELECT 1 FROM "agent_assignment" s WHERE s."landlordId" = l."id" AND s."status" = 'active')`;
     if (q.managed === 'agent') f.and(run);

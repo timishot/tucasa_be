@@ -45,7 +45,7 @@ export class SearchAlertsService {
   /** Notes each newly listed home against the searches it fits. A home listed again later counts as new. */
   private async find(now: Date) {
     const homes: Home[] = await this.ds.query(
-      `SELECT p."id", p."address", p."street", p."lga", p."state", p."listingType", p."price", p."latitude", p."longitude", p."publishedAt",
+      `SELECT p."id", p."title", p."nearby", p."address", p."street", p."lga", p."state", p."listingType", p."price", p."latitude", p."longitude", p."publishedAt",
               s."numberOfBedrooms" AS "beds", s."bedroomFurnished" AS "furnished"
          FROM "property" p LEFT JOIN "space_overview" s ON s."propertyId" = p."id"
         WHERE ${onSite()} AND p."publishedAt" > $1 AND p."publishedAt" <= $2`,

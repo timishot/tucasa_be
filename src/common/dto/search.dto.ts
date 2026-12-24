@@ -1,6 +1,6 @@
 import { PartialType } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsLatitude, IsLongitude, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { ArrayMaxSize, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsLatitude, IsLongitude, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { HOMES_RANGES } from '@entities/landlord/landlord.entity';
 import { STATES } from '@/common/utils/states';
 import { ListingType } from '@entities/property/property.entity';
@@ -132,4 +132,84 @@ export class AskForAreaDto {
 
   @IsIn(HOMES_RANGES, { message: 'Choose how many homes.' })
   homesRange: string;
+}
+
+/** What someone is looking for, as it arrives in an address. */
+export class WantedDto {
+  /** The place, as they typed it. Homes everywhere without one. */
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(120)
+  q?: string;
+
+  /** Where that place is, when Google Maps knows. Never where the person is. */
+  @ValidateIf((s: WantedDto) => s.lat != null || s.lng != null)
+  @Type(() => Number)
+  @IsLatitude()
+  lat?: number;
+
+  @ValidateIf((s: WantedDto) => s.lat != null || s.lng != null)
+  @Type(() => Number)
+  @IsLongitude()
+  lng?: number;
+
+  @IsOptional()
+  @IsEnum(ListingType)
+  type?: ListingType;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1_000_000_000)
+  maxPrice?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  minBeds?: number;
+
+  // Read from the address itself: "false" would otherwise turn into true.
+  @IsOptional()
+  @Transform(({ obj }: { obj: Record<string, unknown> }) => ['1', 'true', true].includes(obj.furnished as string))
+  @IsBoolean()
+  furnished?: boolean;
+}
+
+export class FindHomesDto extends WantedDto {
+  @IsOptional()
+  @IsIn(['new', 'cheap', 'dear'])
+  sort?: 'new' | 'cheap' | 'dear';
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(1000)
+  page: number = 1;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  limit: number = 12;
+}
+
+export class HomePinsDto extends WantedDto {}
+
+export class HomesByIdDto {
+  /** "id,id,id" */
+  @Transform(({ value }) => (typeof value === 'string' ? value.split(',').filter(Boolean) : value))
+  @ArrayMaxSize(50)
+  @IsUUID(undefined, { each: true })
+  ids: string[];
+}
+
+export class SuggestDto {
+  @Trim()
+  @IsString()
+  @MaxLength(120)
+  q: string;
 }

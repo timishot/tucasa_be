@@ -3,7 +3,7 @@ import { DataSource } from 'typeorm';
 import type { StaffMember } from '@entities/staff/staff-member.entity';
 import { LANDLORD_ZONES_OF_USER, TENANT_ZONES } from '@/modules/staff/staff-items.service';
 import type { ChecksDto } from './desk.dto';
-import { Filter, like, PAGE, personAs } from './sql';
+import { Filter, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 
 /** Everyone's ID in one list. A landlord's and a tenant's are kept apart in the database. */
@@ -36,10 +36,7 @@ export class ChecksService {
       return f;
     };
     const [f, all] = [base().and(`c."step" = ?`, status), base()];
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`${personAs('u')} ILIKE ? OR u."email" ILIKE ?`, s, s);
-    }
+    f.search(q.search, [personAs('u'), 'u."email"']);
     const [items, [{ total }], counts] = await Promise.all([
       this.ds.query(
         `SELECT c.*, ${personAs('u')} AS "name", u."email", u."image", u."role"::text AS "role" ${from} ${f.sql} ORDER BY ${status === 'waiting' ? 'c."sentAt" ASC' : 'c."decidedAt" DESC NULLS LAST'}, c."id" LIMIT ${PAGE} OFFSET ${(page - 1) * PAGE}`,

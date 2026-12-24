@@ -8,7 +8,7 @@ import { TENANT_CANCEL_HOURS } from '@/modules/refunds/cancellation-rules';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 import { StaffService } from '@/modules/staff/staff.service';
 import type { LedgerDto, PaymentsDto, PayoutsDto } from './desk.dto';
-import { csv, day, during, Filter, homeAs, like, months, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
+import { csv, day, during, Filter, homeAs, months, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 
 const REFUND_ASKED = `EXISTS (SELECT 1 FROM "refund_cases" c WHERE c."bookingId" = y."bookingId" AND c."status" IN ('to_decide', 'waiting'))`;
@@ -79,10 +79,7 @@ export class MoneyListService {
     if (zones) f.and(`p."zoneId" = ANY(?::text[])`, zones);
     // Someone who opened the payment page and left isn't a payment.
     f.and(`y."status"::text NOT IN ('PENDING', 'ABANDONED')`);
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`y."reference" ILIKE ? OR b."bookingReference" ILIKE ? OR ${personAs('t')} ILIKE ? OR y."paystackReference" ILIKE ?`, s, s, s, s);
-    }
+    f.search(q.search, ['y."reference"', 'b."bookingReference"', personAs('t'), 'y."paystackReference"']);
     if (q.tenantId) f.and(`y."tenantId" = ?`, q.tenantId);
     if (q.method) f.and(`y."channel"::text = ?`, q.method);
     during(f, 'COALESCE(y."paidAt", y."createdAt")', q.when);
@@ -184,10 +181,7 @@ export class MoneyListService {
     const f = new Filter();
     const zones = await this.zones.seen(me, q);
     if (zones) f.and(`p."zoneId" = ANY(?::text[])`, zones);
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`${personAs('u')} ILIKE ? OR b."bookingReference" ILIKE ?`, s, s);
-    }
+    f.search(q.search, [personAs('u'), 'b."bookingReference"']);
     return f;
   }
 
@@ -306,10 +300,7 @@ export class MoneyListService {
     if (q.kind === 'in') f.and(`m."kobo" > 0`);
     if (q.kind === 'out') f.and(`m."kobo" < 0`);
     if (q.kind === 'fees') f.and(`m."kind" = 'fees'`);
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`m."entry" ILIKE ? OR m."ref" ILIKE ?`, s, s);
-    }
+    f.search(q.search, ['m."entry"', 'm."ref"']);
     return f;
   }
 

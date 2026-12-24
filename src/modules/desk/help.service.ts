@@ -12,7 +12,7 @@ import { StaffService } from '@/modules/staff/staff.service';
 import { tellLeads } from '@/modules/staff/tell-staff';
 import { SupportMessage, SupportReply } from '@/modules/support/support-message.entity';
 import type { DecideReportDto, HelpDto, ReportsDto } from './desk.dto';
-import { checksAs, Filter, homeAs, like, PAGE, personAs } from './sql';
+import { checksAs, Filter, homeAs, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 import { AGENT } from './booking-list.service';
 
@@ -54,10 +54,7 @@ export class HelpService {
       return f;
     };
     const [f, all] = [base().and(q.status === 'solved' ? `m."solvedAt" IS NOT NULL` : `m."solvedAt" IS NULL`), base()];
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`m."name" ILIKE ? OR m."email" ILIKE ? OR m."message" ILIKE ? OR m."bookingReference" ILIKE ?`, s, s, s, s);
-    }
+    f.search(q.search, ['m."name"', 'm."email"', 'm."message"', 'm."bookingReference"']);
     const order = q.status === 'solved' ? `m."solvedAt" DESC` : `${WAITING} ASC NULLS LAST, m."createdAt" ASC`;
     const [items, [{ total }], [counts]] = await Promise.all([
       this.ds.query(

@@ -20,7 +20,22 @@ export const idCheckOf = (u = 'u') => `CASE WHEN ${u}."role" = 'landlord'
 
 export const checksAs = (u = 'u') => `json_build_object('email', ${u}."emailVerified", 'phone', COALESCE(${u}."phoneNumberVerified", false), 'identity', COALESCE(${idCheckOf(u)}, 'none'))`;
 
-export const like = (s: string) => `%${s.trim().replace(/[%_\\]/g, '\\$&')}%`;
+const like = (s: string) => `%${s.replace(/[%_\\]/g, '\\$&')}%`;
+
+/** What's typed in a search box, ready for `looksLike`: each word on its own, and the phone number it could be. */
+export const typedParts = (typed: string): [words: string[], phone: string | null] => {
+  const words = typed.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'\u2019]+/g, '').split(/\s+/).filter(Boolean);
+  // Numbers are saved as +234803…, so the 0 people type first has to go.
+  const digits = /^[\d\s()+-]+$/.test(typed) ? typed.replace(/\D/g, '') : '';
+  return [words.map(like), digits.length >= 4 ? like(digits.replace(/^0/, '')) : null];
+};
+
+/**
+ * SQL for "every word typed is somewhere in these", in any order, with or without accents: "yaba ngozi" finds Ngozi's
+ * booking in Yaba. `words` and `phone` are where the two values of `typedParts` go. The website's lib/looksLike.ts does the same.
+ */
+export const looksLike = (columns: string[], words: string, phoneColumn?: string, phone?: string) =>
+  `(regexp_replace(normalize(lower(concat_ws(' ', ${columns.join(', ')})), NFD), '[\\u0300-\\u036f''\\u2019]+', '', 'g') LIKE ALL(CAST(${words} AS text[]))${phoneColumn ? ` OR regexp_replace(${phoneColumn}, '\\D', '', 'g') LIKE ${phone}` : ''})`;
 
 /** WHERE parts whose values are numbered as they're added. "?" stands for the next value. */
 export class Filter {
@@ -35,6 +50,14 @@ export class Filter {
   and(sql: string, ...values: unknown[]): this {
     let i = 0;
     this.parts.push(`(${sql.replace(/\?/g, () => this.value(values[i++]))})`);
+    return this;
+  }
+
+  /** Only rows that have what's typed in a search box. */
+  search(typed: string | undefined, columns: string[], phoneColumn?: string): this {
+    if (!typed?.trim()) return this;
+    const [words, phone] = typedParts(typed);
+    this.parts.push(phoneColumn ? looksLike(columns, this.value(words), phoneColumn, this.value(phone)) : looksLike(columns, this.value(words)));
     return this;
   }
 

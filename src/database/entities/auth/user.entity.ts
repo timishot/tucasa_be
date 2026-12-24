@@ -63,6 +63,8 @@ export class Users {
   @Column({ default: false })
   twoFactorEnabled: boolean;
 
+  /** One account each, always written "+234…" (common/utils/phone.ts). */
+  @Index('UQ_user_phoneNumber', { unique: true })
   @Column({ nullable: true })
   phoneNumber: string;
 

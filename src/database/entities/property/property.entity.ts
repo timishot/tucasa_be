@@ -96,6 +96,8 @@ export interface AgentChange {
 @Index(['landlordId'])
 @Index(['status'])
 @Index(['lga', 'state', 'country'])
+// On the words of its address, for searching (HomeSearch migration).
+@Index('IDX_property_words', { synchronize: false })
 export class Property {
   @PrimaryGeneratedColumn('uuid')
   id: string;

@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import { StaffLog } from '@entities/staff/staff-log.entity';
 import type { StaffMember } from '@entities/staff/staff-member.entity';
+import { looksLike, typedParts } from '@/modules/desk/sql';
 import { StaffService } from '@/modules/staff/staff.service';
 import type { ActivityQueryDto } from './staff-team.dto';
 
@@ -76,8 +77,8 @@ export class ActivityService {
     if (q.from) qb.andWhere(`l.createdAt >= (CAST(:from AS date)::timestamp AT TIME ZONE 'Africa/Lagos')`, { from: q.from.slice(0, 10) });
     if (q.to) qb.andWhere(`l.createdAt < ((CAST(:to AS date) + 1)::timestamp AT TIME ZONE 'Africa/Lagos')`, { to: q.to.slice(0, 10) });
     if (q.search?.trim()) {
-      const s = `%${q.search.trim().replace(/[%_\\]/g, '\\$&')}%`;
-      qb.andWhere(new Brackets((w) => w.where('l.did ILIKE :s', { s }).orWhere('l.item ILIKE :s').orWhere('l.staffName ILIKE :s')));
+      const [words] = typedParts(q.search);
+      qb.andWhere(looksLike(['l.did', 'l.item', 'l.staffName'], ':words'), { words });
     }
     return qb;
   }

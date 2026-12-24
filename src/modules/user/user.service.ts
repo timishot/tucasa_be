@@ -2,6 +2,7 @@
 import {
   Injectable,
   NotFoundException,
+  BadRequestException,
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -9,6 +10,7 @@ import { Repository, Like } from 'typeorm';
 import { Users, Role } from '@/database/entities';
 import { PagedResponseDto } from '@/common/dto/paged.response.dto';
 import { UpdateUserDto } from '@/common/dto/user.dto';
+import { phoneOf } from '@/common/utils/phone';
 import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 
 @Injectable()
@@ -99,6 +101,15 @@ export class UsersService {
       (await this.identity.nameIsLocked(id))
     )
       throw new ConflictException('Your name and date of birth match your ID, so they can only be changed by TuCasa Help.');
+
+    if (filteredDto.phoneNumber !== undefined) {
+      const phone = filteredDto.phoneNumber ? phoneOf(filteredDto.phoneNumber) : null;
+      if (filteredDto.phoneNumber && !phone) throw new BadRequestException("That isn't a phone number.");
+      if (phone && phone !== user.phoneNumber && (await this.userRepo.existsBy({ phoneNumber: phone }))) throw new ConflictException('That number is already used on another account.');
+      // A new number hasn't been checked with a code yet.
+      if (phone !== user.phoneNumber) filteredDto.phoneNumberVerified = false;
+      filteredDto.phoneNumber = phone;
+    }
 
     Object.assign(user, filteredDto);
 

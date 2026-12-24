@@ -1,7 +1,8 @@
-// modules/search/search-match.ts: whether a home fits a saved search. The website filters results the same way
-// (app/(root)/tenant/search and lib/geo), so an alert never brings a home the search itself wouldn't show.
+// modules/search/search-match.ts: whether a home fits a saved search. Searching works the same way
+// (home-search.service.ts, and lib/geo on the website), so an alert never brings a home the search itself wouldn't show.
 import type { SavedSearch } from '@entities/search/saved-search.entity';
 import type { TravelMode } from '@entities/search/saved-place.entity';
+import { hasWords, wordsOf } from './place-words';
 
 export type Point = { latitude: number; longitude: number };
 
@@ -23,6 +24,8 @@ export function kmBetween(a: Point, b: Point): number {
 export const tripMinutes = (a: Point, b: Point, mode: TravelMode) => Math.max(1, Math.round(((kmBetween(a, b) * ROAD) / SPEED[mode]) * 60));
 
 export interface HomeToMatch {
+  title?: string | null;
+  nearby?: { name: string }[] | null;
   address: string | null;
   street: string | null;
   lga: string | null;
@@ -51,10 +54,10 @@ export function matches(home: HomeToMatch, want: Wanted): boolean {
   const at = pointOf(home);
   if (want.travelMode && want.travelMinutes) return !!from && !!at && tripMinutes(at, from, want.travelMode) <= want.travelMinutes;
 
-  const place = want.place?.trim().toLowerCase();
-  if (!place && !from) return true;
+  const place = wordsOf(want.place);
+  if (!place.length && !from) return true;
   const named =
-    !!place &&
-    [home.address, home.street, home.lga, home.state, home.listingType].some((f) => f?.toLowerCase().replace(/_/g, ' ').includes(place));
+    !!place.length &&
+    hasWords(` ${wordsOf([home.title, home.address, home.street, home.lga, home.state, ...(home.nearby ?? []).map((n) => n.name), home.listingType].join(' ')).join(' ')}`, place);
   return named || (!!from && !!at && kmBetween(from, at) <= NEAR_KM);
 }

@@ -170,6 +170,15 @@ export class PropertiesService {
     return PagedResponseDto.of(properties, total, page, limit);
   }
 
+  /** These homes with everything a home's card or page shows. In no particular order. */
+  withDetails(ids: string[]): Promise<Property[]> {
+    if (!ids.length) return Promise.resolve([]);
+    return this.propertyRepo.find({
+      where: { id: In(ids) },
+      relations: { landlord: { user: true }, media: true, spaceOverview: true, area: true, amenities: true, rentalConditions: { customFees: true }, rulesPreferences: true },
+    });
+  }
+
   /**
    * Find properties by landlord ID
    */

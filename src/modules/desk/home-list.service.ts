@@ -4,7 +4,7 @@ import type { StaffMember } from '@entities/staff/staff-member.entity';
 import { homeName } from '@/modules/notifications/notification-words';
 import { StaffService } from '@/modules/staff/staff.service';
 import type { HomesDto } from './desk.dto';
-import { csv, Filter, homeAs, like, MOST_IN_A_FILE, PAGE, personAs } from './sql';
+import { csv, Filter, homeAs, MOST_IN_A_FILE, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 
 const FLAG = `(SELECT f."status"::text FROM "property_flags" f WHERE f."propertyId" = p."id" ORDER BY f."createdAt" DESC LIMIT 1)`;
@@ -40,10 +40,7 @@ export class HomeListService {
     const f = new Filter().and(`p."removedAt" IS NULL`).and(`p."status"::text <> 'draft' OR p."listForMe" IS NOT NULL`);
     const zones = await this.zones.seen(me, q);
     if (zones) f.and(`p."zoneId" = ANY(?::text[])`, zones);
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`p."title" ILIKE ? OR p."address" ILIKE ? OR p."lga" ILIKE ? OR ${personAs('lu')} ILIKE ?`, s, s, s, s);
-    }
+    f.search(q.search, ['p."title"', 'p."address"', 'p."lga"', personAs('lu')]);
     if (q.kind === 'agent') f.and(AGENT);
     if (q.kind === 'landlord') f.and(`NOT ${AGENT}`);
     if (q.kind === 'needs_visit') f.and(`p."status"::text IN ('pending', 'draft') AND p."verifiedAt" IS NULL AND COALESCE(${VISIT}, 'missed') = 'missed'`);

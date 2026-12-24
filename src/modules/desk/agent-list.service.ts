@@ -5,7 +5,7 @@ import { LANDLORD_ZONES } from '@/modules/staff/staff-items.service';
 import { StaffService } from '@/modules/staff/staff.service';
 import type { AgentsDto, ApplicationsDto, ListDto } from './desk.dto';
 import { APPLICANT_ID } from './agent-desk.service';
-import { checksAs, Filter, homeAs, like, PAGE, personAs } from './sql';
+import { checksAs, Filter, homeAs, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 
 const NAME = personAs('u');
@@ -41,10 +41,7 @@ export class AgentListService {
       return f;
     };
     const [f, all] = await Promise.all([where(q), where({ city: q.city, zoneId: q.zoneId })]);
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`${NAME} ILIKE ? OR u."email" ILIKE ? OR g."areas"::text ILIKE ?`, s, s, s);
-    }
+    f.search(q.search, [NAME, 'u."email"', 'g."areas"::text']);
     if (q.show) f.and(`${STEP} = ?`, q.show);
     const from = `FROM "agent_profile" g JOIN "user" u ON u."id" = g."userId"`;
     const [items, [{ total }], [t]] = await Promise.all([
@@ -92,10 +89,7 @@ export class AgentListService {
     const from = `FROM "agent_profile" g JOIN "user" u ON u."id" = g."userId" LEFT JOIN "agent_code" c ON c."id" = g."codeId"`;
     const base = () => new Filter().and(`g."kind"::text = 'tucasa' AND u."deletedAt" IS NULL AND (g."createdById" IS NULL OR g."createdById" = g."userId" OR g."reviewedById" IS NOT NULL)`);
     const [f, all] = [base().and(`g."status"::text = ?`, q.status ?? 'pending'), base()];
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`${NAME} ILIKE ? OR u."email" ILIKE ? OR g."areas"::text ILIKE ?`, s, s, s);
-    }
+    f.search(q.search, [NAME, 'u."email"', 'g."areas"::text']);
     const [items, every, allZones, zones] = await Promise.all([
       this.ds.query(
         `SELECT g."id", g."userId", ${NAME} AS "name", u."email", u."image", COALESCE(g."phoneNumber", u."phoneNumber") AS "phone", g."areas", g."experience", g."bio", g."rejectionReason", c."code", ${APPLICANT_ID} AS "identity", g."meetAt", g."metAt", g."createdAt"

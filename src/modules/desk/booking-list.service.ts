@@ -8,7 +8,7 @@ import { StaffService } from '@/modules/staff/staff.service';
 import { stayFrom, todayInLagos } from '@/modules/booking/tenancy';
 import { shareStage } from '@/common/utils/working-days';
 import type { BookingsDto } from './desk.dto';
-import { checksAs, csv, day, during, Filter, homeAs, like, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
+import { checksAs, csv, day, during, Filter, homeAs, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 
 /** The agent who runs the home now, if any. */
@@ -48,10 +48,7 @@ export class BookingListService {
     const f = new Filter();
     const zones = await this.zones.seen(me, q);
     if (zones) f.and(`p."zoneId" = ANY(?::text[])`, zones);
-    if (q.search) {
-      const s = like(q.search);
-      f.and(`b."bookingReference" ILIKE ? OR ${personAs('t')} ILIKE ? OR ${personAs('lu')} ILIKE ? OR p."address" ILIKE ? OR p."title" ILIKE ?`, s, s, s, s, s);
-    }
+    f.search(q.search, ['b."bookingReference"', personAs('t'), personAs('lu'), 'p."address"', 'p."title"', 'p."lga"']);
     return f;
   }
 
