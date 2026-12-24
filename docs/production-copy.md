@@ -19,6 +19,11 @@ Add the addresses, which needs your computer password:
 
     echo "127.0.0.1 tucasa.local admin.tucasa.local agent.tucasa.local api.tucasa.local s3.tucasa.local" | sudo tee -a /etc/hosts
 
+If `getent hosts tucasa.local` then finds nothing while `admin.tucasa.local` works, the computer is asking
+the network for short `.local` names before it reads that file. Put `files` first and restart the browser:
+
+    sudo sed -i.bak 's/^hosts: mymachines mdns_minimal/hosts: mymachines files mdns_minimal/' /etc/nsswitch.conf
+
 Make the certificate, and list it in `.config/local/dynamic.yaml`:
 
     cd .config/local/certs && mkcert -cert-file tucasa.local.pem -key-file tucasa.local-key.pem tucasa.local "*.tucasa.local"
