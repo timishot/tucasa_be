@@ -39,6 +39,14 @@ export class AgentRequest {
   @Column({ type: 'varchar', nullable: true })
   areas: string | null;
 
+  /** The homes they want looked after; null for all of them. */
+  @Column({ type: 'uuid', array: true, nullable: true })
+  propertyIds: string[] | null;
+
+  /** They picked areas, so homes they list there later are included too. */
+  @Column({ type: 'boolean', default: false })
+  forNewHomes: boolean;
+
   @Column({
     type: 'enum',
     enum: AgentRequestStatus,

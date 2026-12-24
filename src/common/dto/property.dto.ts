@@ -3,6 +3,10 @@ import {
   IsEnum,
   IsOptional,
   IsString,
+  MaxLength,
+  ArrayMaxSize,
+  IsInt,
+  ValidateNested,
   IsNumber,
   IsUUID,
   IsDecimal,
@@ -11,6 +15,7 @@ import {
   Min,
   Max,
 } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   PropertyStatus,
@@ -24,6 +29,17 @@ import { RentalConditionsResponseDto } from './rental-conditions.dto';
 import { RulesPreferencesResponseDto } from './rules-preferences.dto';
 import { MediaResponseDto } from './media.dto';
 
+export class NearbyDto {
+  @IsString()
+  @MaxLength(80)
+  name: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  minutes: number;
+}
+
 export class CreatePropertyDto {
   @ApiProperty({
     example: '123e4567-e89b-12d3-a456-426614174000',
@@ -34,9 +50,25 @@ export class CreatePropertyDto {
   landlordId: string;
 
 
+
   @IsOptional()
-  @IsEnum(PropertyStatus)
-  status?: PropertyStatus;
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(80, { message: 'Keep the title to 80 characters' })
+  title?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(80)
+  flat?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(4)
+  @ValidateNested({ each: true })
+  @Type(() => NearbyDto)
+  nearby?: NearbyDto[];
 
   @ApiPropertyOptional({ example: 'Lagos' })
   @IsOptional()
@@ -110,9 +142,25 @@ export class CreatePropertyDto {
 
 export class UpdatePropertyDto {
 
+
   @IsOptional()
-  @IsEnum(PropertyStatus)
-  status?: PropertyStatus;
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(80, { message: 'Keep the title to 80 characters' })
+  title?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(80)
+  flat?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(4)
+  @ValidateNested({ each: true })
+  @Type(() => NearbyDto)
+  nearby?: NearbyDto[];
 
   @ApiPropertyOptional({ example: 'Lagos' })
   @IsOptional()
@@ -133,6 +181,10 @@ export class UpdatePropertyDto {
   @IsOptional()
   @IsString()
   address?: string;
+
+  @IsOptional()
+  @IsString()
+  street?: string;
 
   @ApiPropertyOptional({ example: 7.3027, description: "Latitude of the home's gate" })
   @IsOptional()

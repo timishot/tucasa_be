@@ -1,4 +1,5 @@
 // modules/user/user.controller.ts
+import { Sees } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -54,6 +55,7 @@ export class UsersController {
   }
 
   @Get(':id')
+  @Sees('users', { item: 'user' })
   @ApiOperation({ summary: 'Get user by ID' })
   @ApiResponse({
     status: 200,
@@ -80,32 +82,4 @@ export class UsersController {
     return this.usersService.update(user.id, dto);
   }
 
-  @Put(':id')
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({ summary: 'Update user by ID (Admin only)' })
-  @ApiResponse({
-    status: 200,
-    description: 'User updated successfully',
-    type: UserResponseDto,
-  })
-  @ApiResponse({ status: 404, description: 'User not found' })
-  @ApiResponse({ status: 403, description: 'Admin access required' })
-  async update(
-    @Param('id') id: string,
-    @Body() dto: UpdateUserDto,
-    @CurrentUser() admin: Users,
-  ) {
-    return this.usersService.update(id, dto, admin);
-  }
-
-  @Delete(':id')
-  @Roles([ROLE.ADMIN])
-  @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete user (Admin only)' })
-  @ApiResponse({ status: 204, description: 'User deleted successfully' })
-  @ApiResponse({ status: 404, description: 'User not found' })
-  @ApiResponse({ status: 403, description: 'Admin access required' })
-  async delete(@Param('id') id: string) {
-    return this.usersService.delete(id);
-  }
 }

@@ -83,6 +83,10 @@ export class Amenities {
   @Column({ type: 'json', nullable: true })
   accessibility: string[];
 
+  /** Everything ticked on "What's here?", in the landlord's words. */
+  @Column({ type: 'jsonb', nullable: true })
+  features: string[] | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

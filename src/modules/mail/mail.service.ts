@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import { sends } from '@/modules/notifications/notice-switches';
 
 @Injectable()
 export class MailService {
@@ -141,6 +142,9 @@ export class MailService {
     });
   }
 
+  /** Told about every notice as it goes out, so landlords and agents also find it on their Notifications page. */
+  onNotice?: (to: string, subject: string, paragraphs: string[], link?: { url: string; label: string }) => void;
+
   /**
    * Short notice about agent work (bookings, assignments, invites): a few
    * plain paragraphs and one link. Text is escaped here.
@@ -150,7 +154,14 @@ export class MailService {
     subject: string,
     paragraphs: string[],
     link?: { url: string; label: string },
+    attachments?: { filename: string; content: Buffer }[],
+    /** Already on their Notifications page. */
+    listed = false,
+    /** Which switch on Settings > Notifications turns it off. */
+    kind?: string,
   ): Promise<void> {
+    if (!listed && sends(kind, 'app')) this.onNotice?.(to, subject, paragraphs, link);
+    if (!sends(kind, 'email')) return;
     const from = this.configService.get<string>('mail.from', 'noreply@tucasa.me');
     const html = `
       <h4>Hello,</h4>
@@ -158,7 +169,7 @@ export class MailService {
       ${link ? `<p><a href="${link.url}">${escapeHtml(link.label)}</a></p>` : ''}
       <p>Best regards,<br>Tu Casa</p>
     `;
-    await this.sendWithRetry({ to, from, subject, html });
+    await this.sendWithRetry({ to, from, subject, html, attachments });
   }
 
   async sendPasswordResetEmail(
@@ -179,7 +190,7 @@ export class MailService {
       ${token ? `<h4>Your reset token:</h4><h4>${token}</h4>` : ''}
       <p>This link will expire in 1 hour.</p>
       <p>If you didn't request this, please ignore this email.</p>
-      <p>Best regards,<br>TutorTrack Team</p>
+      <p>Best regards,<br>Tu Casa</p>
     `;
 
     try {
@@ -187,7 +198,7 @@ export class MailService {
       await this.sendWithRetry({
         to,
         from,
-        subject: 'Reset Your Password - TutorTrack',
+        subject: 'Reset your TuCasa password',
         html,
       });
       this.logger.log(`Password reset email sent to: ${to}`);
@@ -200,42 +211,22 @@ export class MailService {
     }
   }
 
-  async sendEmailVerificationEmail(
-    email: string,
-    url: string,
-    firstName: string,
-    token?: string,
-  ) {
-    const from = this.configService.get<string>(
-      'mail.from',
-      'noreply@tucasa.me',
-    );
-    const html = `
-      <h4>Hello ${firstName},</h4>
-      <p>Thank you for registering with Tu Casa! Please verify your email address by clicking the link below:</p>
-      <h4><a href="${url}">Verify Email</a></h4>
-      ${token ? `<p>Use the following token to complete the verification:</p><h4>${token}</h4>` : ''}
-      <p>This link will expire in 15 minutes.</p>
-      <p>If you didn't create an account, please ignore this email.</p>
-      <p>Best regards,<br>TutorTrack Team</p>
-    `;
-
-    try {
-      this.logger.log(`Preparing to send email verification to: ${email}`);
-      await this.sendWithRetry({
-        to: email,
-        from,
-        subject: 'Verify Your Email - Tu Casa',
-        html,
-      });
-      this.logger.log(`Email verification sent to: ${email}`);
-    } catch (error) {
-      this.logger.error(
-        'Error sending email verification email',
-        error?.message ?? error,
-      );
-      throw error;
-    }
+  /** A 6-digit code, to check a new email address or to finish logging in. */
+  async sendCodeEmail(to: string, code: string, reason: 'verify' | 'login', minutes: number): Promise<void> {
+    const what = reason === 'verify' ? 'confirm your email' : 'finish logging in';
+    await this.sendWithRetry({
+      to,
+      from: this.configService.get<string>('mail.from', 'noreply@tucasa.me'),
+      subject: `${code} is your TuCasa code`,
+      html: `
+        <h4>Hello,</h4>
+        <p>Type this code on TuCasa to ${what}:</p>
+        <h2 style="letter-spacing:6px">${code}</h2>
+        <p>It works for ${minutes} minutes. TuCasa will never call or message you to ask for it.</p>
+        <p>${reason === 'verify' ? "If you didn't sign up, ignore this email." : "If this wasn't you, change your password now."}</p>
+        <p>Best regards,<br>Tu Casa</p>
+      `,
+    });
   }
 }
 

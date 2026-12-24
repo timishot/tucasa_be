@@ -3,6 +3,7 @@ import { MinioService } from './minio.service';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '@thallesp/nestjs-better-auth';
 import { Role as ROLE } from '@/common/enums/role.enum';
+import { StaffCan } from '@/modules/staff/staff-can';
 
 @ApiTags('Minio')
 @Controller('uploads')
@@ -18,6 +19,7 @@ export class MinioController {
   // Signs a read for ANY key in the bucket, so only admins may use it
   // (e.g. to open documents under review).
   @Get('download-url')
+  @StaffCan('identity')
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Get Presigned Download URL' })
   async getDownloadUrl(@Query('fileName') fileName: string) {

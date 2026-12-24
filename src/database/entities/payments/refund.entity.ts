@@ -59,6 +59,14 @@ export class Refund {
   @Column({ type: 'bigint', default: 0 })
   serviceFeeKeptKobo: number;
 
+  /** Only part of the payment goes back, usually the caution fee after they moved out. The payment itself still stands. */
+  @Column({ type: 'boolean', default: false })
+  forCaution: boolean;
+
+  /** For a part refund that isn't the caution fee: out of TuCasa's fee, or out of the landlord's rent. */
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  takenFrom: 'fee' | 'rent' | null;
+
   @Column({ type: 'text' })
   reason: string;
 

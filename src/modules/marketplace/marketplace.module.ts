@@ -12,5 +12,6 @@ import { MarketplaceService } from './marketplace.service';
   imports: [TypeOrmModule.forFeature([MarketItem, SavedItem, Users, Conversation]), ChatModule],
   controllers: [MarketplaceController],
   providers: [MarketplaceService],
+  exports: [MarketplaceService],
 })
 export class MarketplaceModule {}

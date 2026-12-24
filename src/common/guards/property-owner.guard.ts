@@ -28,6 +28,8 @@ export type PropertyRef = 'property' | 'rentalCondition' | 'customFee';
 interface OwnsPropertyOptions {
   ref: PropertyRef;
   param: string;
+  /** The agent their landlord lets list homes may do this too. */
+  agentsToo?: boolean;
 }
 
 const OWNS_PROPERTY_KEY = 'OWNS_PROPERTY';
@@ -63,14 +65,27 @@ export class PropertyOwnerGuard implements CanActivate {
       .innerJoin(Landlord, 'landlord', 'landlord.id = property.landlordId')
       .where('property.id = :propertyId', { propertyId })
       .select('landlord.userId', 'userId')
-      .getRawOne<{ userId: string }>();
+      .addSelect('landlord.id', 'landlordId')
+      .getRawOne<{ userId: string; landlordId: string }>();
 
     if (!owner) throw new NotFoundException('Property not found');
-    if (owner.userId !== user.id) {
+    if (owner.userId !== user.id && !(options.agentsToo && (await this.listsFor(user.id, owner.landlordId, propertyId)))) {
       throw new ForbiddenException('You can only manage your own properties');
     }
 
     return true;
+  }
+
+  /** Their agent, allowed to list, working on a home they started that isn't with the landlord or TuCasa. */
+  private async listsFor(userId: string, landlordId: string, propertyId: string): Promise<boolean> {
+    const [row] = await this.dataSource.query(
+      `SELECT 1 FROM "agent_assignment" a JOIN "agent_profile" g ON g."id" = a."agentId"
+        JOIN "property" p ON p."id" = $3::uuid AND p."listedById" = $1 AND p."status" = 'draft' AND p."forLandlordSince" IS NULL AND p."forIdCheckSince" IS NULL
+        WHERE g."userId" = $1 AND g."status" = 'active' AND a."landlordId" = $2 AND a."status" = 'active'
+          AND (a."permissions"->>'listings')::boolean`,
+      [userId, landlordId, propertyId],
+    );
+    return !!row;
   }
 
   private async resolvePropertyId(
@@ -112,8 +127,9 @@ export class PropertyOwnerGuard implements CanActivate {
 export const OwnsProperty = (
   ref: PropertyRef = 'property',
   param = 'propertyId',
+  agentsToo = false,
 ) =>
   applyDecorators(
-    SetMetadata(OWNS_PROPERTY_KEY, { ref, param } satisfies OwnsPropertyOptions),
+    SetMetadata(OWNS_PROPERTY_KEY, { ref, param, agentsToo } satisfies OwnsPropertyOptions),
     UseGuards(PropertyOwnerGuard),
   );

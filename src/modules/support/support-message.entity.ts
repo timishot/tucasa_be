@@ -1,4 +1,4 @@
-import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from 'typeorm';
+import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
 
 export enum SupportTopic {
   BOOKING = 'booking',
@@ -33,6 +33,33 @@ export class SupportMessage {
   @Column({ type: 'uuid', nullable: true })
   userId: string | null;
 
+  @Column({ type: 'timestamptz', nullable: true })
+  solvedAt: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  solvedById: string | null;
+
   @CreateDateColumn()
+  createdAt: Date;
+}
+
+/** What was said after the first message. */
+@Entity('support_replies')
+@Index('IDX_support_replies_message', ['messageId', 'createdAt'])
+export class SupportReply {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'uuid' })
+  messageId: string;
+
+  /** Null when the person who asked wrote again. */
+  @Column({ type: 'uuid', nullable: true })
+  staffId: string | null;
+
+  @Column({ type: 'text' })
+  text: string;
+
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 }

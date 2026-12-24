@@ -28,6 +28,10 @@ export enum LandlordType {
   AGENCY = 'agency',
 }
 
+export const BUSINESS_ROLES = ['owner', 'manager', 'staff'] as const;
+export type BusinessRole = (typeof BUSINESS_ROLES)[number];
+export const HOMES_RANGES = ['1', '2', '3', '4', '5', '6-10', '11-30', '31-100', '100+'] as const;
+
 @Entity('landlord')
 @Index(['userId'])
 @Index(['status'])
@@ -60,6 +64,28 @@ export class Landlord {
   @Column({ nullable: true })
   totalProperties: string;
 
+  /** An agency's, as on its CAC certificate. Tenants see it in place of the person's name. */
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  businessName: string | null;
+
+  /** "RC 1234567" or "BN 2345678" */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  cacNumber: string | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  businessRole: BusinessRole | null;
+
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  officeAddress: string | null;
+
+  /** How many homes they said they rent out: "1", "6-10". */
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  homesRange: string | null;
+
+  /** Open areas they have homes in, by id. */
+  @Column({ type: 'text', array: true, default: '{}' })
+  areas: string[];
+
   @Column({ nullable: true })
   country: string;
 
@@ -89,6 +115,18 @@ export class Landlord {
   /** Paystack transfer recipient for this account, made on the first transfer. */
   @Column({ type: 'varchar', length: 100, nullable: true })
   payoutRecipientCode: string | null;
+
+  /** The soonest a tenant can move in, counted from the day they ask. */
+  @Column({ type: 'int', default: 0 })
+  moveInNoticeDays: number;
+
+  /** Say yes to every request on homes they answer for themselves. */
+  @Column({ type: 'boolean', default: false })
+  acceptsByItself: boolean;
+
+  /** The secret part of their calendar feed's address. */
+  @Column({ type: 'varchar', length: 64, nullable: true, select: false })
+  calendarToken: string | null;
 
   @OneToMany(() => Property, (property) => property.landlord)
   properties: Property[];

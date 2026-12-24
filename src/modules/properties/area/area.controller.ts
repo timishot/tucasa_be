@@ -95,6 +95,7 @@
 
 
 // modules/properties/area/area.controller.ts
+import { StaffCan } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -118,13 +119,14 @@ import {
 } from '@/common/dto/area.dto';
 
 @ApiTags('Area')
+@StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
 @Controller('properties/:propertyId/area')
 export class AreaController {
   constructor(private readonly areaService: AreaService) {}
 
   @Post()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Create area details for a property' })
   @ApiResponse({
     status: 201,
@@ -164,7 +166,7 @@ export class AreaController {
 
   @Put()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Update area details' })
   @ApiResponse({
     status: 200,
@@ -180,7 +182,7 @@ export class AreaController {
 
   @Delete()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete area details' })
   @ApiResponse({

@@ -4,7 +4,6 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
-  ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -16,6 +15,7 @@ import {
 import { Users } from '@database/entities';
 import { Role } from '@/common/enums/role.enum';
 import {
+  BusinessDto,
   CreateLandlordDto,
   UpdateLandlordDto,
 } from '@/common/dto/landlord.dto';
@@ -59,12 +59,25 @@ export class LandlordsService {
     const management = await this.managementService.getOrCreate(dto.userId);
 
     // Create landlord profile
+    const open: { id: string }[] = await this.landlordRepo.query(`SELECT "id" FROM "open_areas" WHERE NOT "paused"`);
+    const areas = [...new Set(dto.areas)].filter((id) => open.some((a) => a.id === id));
+    // Someone whose only homes are in an area they asked us to open has none to pick.
+    const asked = areas.length
+      ? true
+      : (await this.landlordRepo.query(`SELECT 1 FROM "city_requests" WHERE "email" = $1 AND "homesRange" IS NOT NULL LIMIT 1`, [user.email.toLowerCase()])).length > 0;
+    if (!asked) throw new BadRequestException({ code: 'NO_AREA', message: 'Choose at least one area.' });
+
+    const type = dto.type ?? LandlordType.PRIVATE;
     const landlord = this.landlordRepo.create({
-      ...dto,
+      userId: dto.userId,
+      type,
+      ...(type === LandlordType.AGENCY ? dto.business : {}),
+      homesRange: dto.homesRange,
+      areas,
       user,
       management,
       status: LandlordStatus.PENDING,
-      totalProperties: dto.totalProperties || '0',
+      totalProperties: '0',
     });
 
     const savedLandlord = await this.landlordRepo.save(landlord);
@@ -172,96 +185,16 @@ export class LandlordsService {
     return saved;
   }
 
-  /**
-   * Admin update - full control
-   */
-  async updateByAdmin(
-    id: string,
-    dto: UpdateLandlordDto,
-    admin: Users,
-  ): Promise<Landlord> {
-    const landlord = await this.findById(id);
-
-    // Admin can update all fields
-    Object.assign(landlord, dto);
-
-    // Track who made the change
-    if (dto.status) {
-      landlord.verifiedBy = admin.id;
-      if (dto.status === LandlordStatus.ACTIVE) {
-        landlord.verifiedAt = new Date();
-      }
+  /** An agency's details can change until we've checked its certificate. */
+  async updateBusiness(userId: string, business: BusinessDto): Promise<Landlord> {
+    const landlord = await this.findByUserId(userId);
+    if (!landlord) throw new NotFoundException('Landlord profile not found');
+    if (landlord.type !== LandlordType.AGENCY) throw new BadRequestException('Only agencies have business details');
+    if (landlord.verification?.cacStatus === 'verified') {
+      throw new ConflictException({ code: 'BUSINESS_CHECKED', message: 'We have checked these details. Write to us to change them.' });
     }
-
-    const saved = await this.landlordRepo.save(landlord);
-    await this.syncUserRole(landlord.userId, saved.type);
-    return saved;
-  }
-
-  /**
-   * Approve landlord application
-   */
-  async approve(id: string, adminId: string): Promise<Landlord> {
-    const landlord = await this.findById(id);
-
-    if (landlord.status !== LandlordStatus.PENDING) {
-      throw new BadRequestException(
-        `Cannot approve landlord with status: ${landlord.status}`,
-      );
-    }
-
-    landlord.status = LandlordStatus.ACTIVE;
-    landlord.verifiedAt = new Date();
-    landlord.verifiedBy = adminId;
-
-    return this.landlordRepo.save(landlord);
-  }
-
-  /**
-   * Suspend landlord
-   */
-  async suspend(id: string, adminId: string): Promise<Landlord> {
-    const landlord = await this.findById(id);
-
-    if (landlord.status === LandlordStatus.SUSPENDED) {
-      throw new BadRequestException('Landlord is already suspended');
-    }
-
-    landlord.status = LandlordStatus.SUSPENDED;
-    landlord.verifiedBy = adminId;
-
-    return this.landlordRepo.save(landlord);
-  }
-
-  /**
-   * Activate suspended landlord
-   */
-  async activate(id: string, adminId: string): Promise<Landlord> {
-    const landlord = await this.findById(id);
-
-    if (landlord.status !== LandlordStatus.SUSPENDED) {
-      throw new BadRequestException(
-        `Cannot activate landlord with status: ${landlord.status}`,
-      );
-    }
-
-    landlord.status = LandlordStatus.ACTIVE;
-    landlord.verifiedBy = adminId;
-
-    return this.landlordRepo.save(landlord);
-  }
-
-  /**
-   * Delete landlord
-   */
-  async delete(id: string): Promise<void> {
-    const landlord = await this.findById(id);
-
-    const userId = landlord.userId;
-    await this.landlordRepo.remove(landlord);
-
-    // Revert the user to tenant now that they no longer list properties
-    await this.syncUserRole(userId, null);
+    await this.landlordRepo.update(landlord.id, { ...business });
+    return (await this.findByUserId(userId))!;
   }
 
   /**

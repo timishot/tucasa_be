@@ -52,6 +52,10 @@ export class ViewingSettings {
   @Column({ type: 'text', array: true, default: () => `'{}'` })
   blockedDates: string[];
 
+  /** Why each blocked day is blocked. Tenants never see this. */
+  @Column({ type: 'jsonb', default: () => `'{}'` })
+  blockedWhy: Record<string, string>;
+
   @UpdateDateColumn()
   updatedAt: Date;
 }
@@ -160,6 +164,14 @@ export class Viewing {
   @Column({ type: 'varchar', length: 200, nullable: true })
   cancelReason: string | null;
 
+  /** Empty when TuCasa closed it: the home was rented, or nobody confirmed in time. */
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  cancelledBy: 'tenant' | 'host' | null;
+
+  /** "I'll come with my sister." Only the host sees it. */
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  tenantNote: string | null;
+
   @Column({ type: 'timestamp', nullable: true })
   refundedAt: Date | null;
 
@@ -169,9 +181,22 @@ export class Viewing {
   @Column({ type: 'timestamp', nullable: true })
   hostPaidAt: Date | null;
 
-  /** The tenant reported being asked for money at the gate. */
-  @Column({ type: 'text', nullable: true })
-  extraChargeReport: string | null;
+  /** The host can't do `startsAt` and offers this instead. It isn't held: someone else can still book it. */
+  @Column({ type: 'timestamp', nullable: true })
+  suggestedStartsAt: Date | null;
+
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  suggestionNote: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  suggestedAt: Date | null;
+
+  /** Marked as missed, but the tenant says they were there. Staff decide. */
+  @Column({ type: 'timestamp', nullable: true })
+  disputedAt: Date | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  disputeClosedAt: Date | null;
 
   /** Fee counted against a rent payment's service fee (no double use). */
   @Column({ type: 'uuid', nullable: true })
@@ -187,6 +212,8 @@ export class Viewing {
 export enum FlagReason {
   MANY_VIEWINGS = 'many_viewings',
   EXTRA_CHARGE = 'extra_charge',
+  /** Staff took it down after a tenant said it wasn't as listed. */
+  NOT_AS_LISTED = 'not_as_listed',
 }
 
 export enum FlagStatus {
@@ -198,6 +225,15 @@ export enum FlagStatus {
   CLEARED = 'cleared',
   /** Kept down, tenants refunded. */
   UPHELD = 'upheld',
+}
+
+/** Something the landlord or agent told TuCasa about a flag. */
+export interface FlagAnswer {
+  userId: string;
+  name: string;
+  isAgent: boolean;
+  text: string;
+  at: string;
 }
 
 @Entity('property_flags')
@@ -229,8 +265,36 @@ export class PropertyFlag {
   @Column({ type: 'text', nullable: true })
   adminNote: string | null;
 
+  /** When we said we'd ring the landlord, and when we did. */
+  @Column({ type: 'timestamptz', nullable: true })
+  callAt: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  calledAt: Date | null;
+
+  /** Who at TuCasa is looking into it. */
+  @Column({ type: 'uuid', nullable: true })
+  staffId: string | null;
+
   @Column({ type: 'uuid', nullable: true })
   decidedBy: string | null;
+
+  @Column({ type: 'jsonb', default: [] })
+  answers: FlagAnswer[];
+
+  /** The held payouts sent when it was cleared, or the fees given back when it was kept down. */
+  @Column({ type: 'bigint', default: 0, transformer: { to: (v: number) => v, from: (v: string) => Number(v) } })
+  settledKobo: number;
+
+  @Column({ type: 'int', default: 0 })
+  settledCount: number;
+
+  /** The landlord or agent asked us to look again at a home that was kept down. */
+  @Column({ type: 'timestamp', nullable: true })
+  askedAgainAt: Date | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  lookedAgainAt: Date | null;
 
   @Column({ type: 'timestamp', nullable: true })
   decidedAt: Date | null;

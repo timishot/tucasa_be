@@ -88,6 +88,10 @@ export class AgentAssignment {
   @Column({ type: 'uuid', array: true, nullable: true })
   propertyIds: string[] | null;
 
+  /** Areas (as on the home) whose new homes join `propertyIds` by themselves. */
+  @Column({ type: 'text', array: true, nullable: true })
+  areas: string[] | null;
+
   /** Agent's share of the rent, in percent. Paid out of the landlord's rent. */
   @Column({
     type: 'numeric',
@@ -104,6 +108,14 @@ export class AgentAssignment {
     default: () => `'${pgJsonb(DEFAULT_AGENT_PERMISSIONS)}'`,
   })
   permissions: AgentPermissions;
+
+  /** Homes the agent lists wait for the landlord first; otherwise they go straight to TuCasa. */
+  @Column({ type: 'boolean', default: true })
+  checksListings: boolean;
+
+  /** The agent asked to list homes and the landlord hasn't answered. */
+  @Column({ type: 'timestamptz', nullable: true })
+  listingAskedAt: Date | null;
 
   @Column({
     type: 'enum',

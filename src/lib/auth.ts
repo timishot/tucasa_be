@@ -5,10 +5,12 @@ import { betterAuth } from 'better-auth';
 import { APIError } from 'better-auth/api';
 import {
   admin,
+  emailOTP,
   openAPI,
   jwt,
   multiSession,
   phoneNumber,
+  twoFactor,
 } from 'better-auth/plugins';
 import { Pool } from 'pg';
 
@@ -23,11 +25,49 @@ import {
 export { Role };
 
 
+/** Once an ID is sent for checking, the name and birthday it proves stay put. */
+const LOCKED_BY_ID = ['name', 'firstName', 'lastName', 'dateOfBirth'];
+
+// Staff change accounts through our own routes, which check their role and keep a record.
+const ADMIN_PATHS_OFF = [
+  'ban-user', 'create-user', 'get-user', 'has-permission', 'impersonate-user', 'list-user-sessions', 'list-users', 'remove-user',
+  'revoke-user-session', 'revoke-user-sessions', 'set-role', 'set-user-password', 'stop-impersonating', 'unban-user', 'update-user',
+].map((path) => `/admin/${path}`);
+
+/**
+ * Emailed codes are only for checking a new email address. These would also let a code stand in
+ * for the password, which skips two-step login, or change the account's email.
+ */
+const CODE_PATHS_OFF = [
+  '/sign-in/email-otp',
+  '/email-otp/check-verification-otp',
+  '/forget-password/email-otp',
+  '/email-otp/request-password-reset',
+  '/email-otp/reset-password',
+  '/email-otp/request-email-change',
+  '/email-otp/change-email',
+];
+/** Minutes a code from us works for. */
+const CODE_MINUTES = 10;
+
+const sameValue = (a: unknown, b: unknown) =>
+  a instanceof Date || b instanceof Date
+    ? new Date(a as string).toISOString().slice(0, 10) === new Date(b as string).toISOString().slice(0, 10)
+    : (a ?? '') === (b ?? '');
+
 export const createAuthConfig = (
   mailService: MailService,
   twilioService: TwilioService,
-) =>
-  betterAuth({
+) => {
+  const pool = new Pool({
+    host: process.env.POSTGRESQL_HOST || 'localhost',
+    port: Number(process.env.POSTGRESQL_PORT) || 5432,
+    user: process.env.POSTGRESQL_USERNAME || 'localdev',
+    password: process.env.POSTGRESQL_PASSWORD || 'localdevpassword',
+    database: process.env.POSTGRESQL_DATABASE || 'tu_casa_dev',
+  });
+
+  return betterAuth({
     // Signs session cookies and encrypts the JWT plugin's keys. Without it
     // better-auth falls back to a public default, so refuse to start.
     secret: (() => {
@@ -39,6 +79,7 @@ export const createAuthConfig = (
       }
       return secret;
     })(),
+    disabledPaths: [...CODE_PATHS_OFF, ...ADMIN_PATHS_OFF],
     user: {
       modelName: 'user',
       additionalFields: {
@@ -56,6 +97,7 @@ export const createAuthConfig = (
         },
         occupation: { type: 'string', required: false },
         bio: { type: 'string', required: false },
+        languages: { type: 'string', required: false },
         notificationPrefs: { type: 'string', required: false },
 
         // phoneNumber: {
@@ -76,13 +118,7 @@ export const createAuthConfig = (
         enabled: true,
       },
     },
-    database: new Pool({
-      host: process.env.POSTGRESQL_HOST || 'localhost',
-      port: Number(process.env.POSTGRESQL_PORT) || 5432,
-      user: process.env.POSTGRESQL_USERNAME || 'localdev',
-      password: process.env.POSTGRESQL_PASSWORD || 'localdevpassword',
-      database: process.env.POSTGRESQL_DATABASE || 'tu_casa_dev',
-    }),
+    database: pool,
     advanced: {
       database: {
         generateId: () => crypto.randomUUID(),
@@ -104,6 +140,36 @@ export const createAuthConfig = (
     },
     trustedOrigins: getAllowedOrigins(),
     databaseHooks: {
+      user: {
+        update: {
+          before: async (changes, ctx) => {
+            if (ctx?.path !== '/update-user') return;
+            const userId = ctx.context.session?.user?.id;
+            // better-auth passes `name: undefined` when the name wasn't sent.
+            const sent = LOCKED_BY_ID.filter((k) => (changes as any)[k] !== undefined);
+            if (!userId || !sent.length) return;
+            // Compared with the saved account: the session can be a few minutes old.
+            const { rows } = await pool.query(
+              `SELECT u."name", u."firstName", u."lastName", u."dateOfBirth"
+                 FROM "identity_checks" c JOIN "user" u ON u."id" = c."userId"
+                WHERE c."userId" = $1 AND c."status" IN ('pending', 'verified')`,
+              [userId],
+            );
+            const saved = rows[0];
+            if (saved && sent.some((k) => !sameValue((changes as any)[k], saved[k])))
+              throw new APIError('BAD_REQUEST', {
+                code: 'NAME_LOCKED',
+                message: 'Your name and date of birth match your ID, so they can only be changed by TuCasa Help.',
+              });
+          },
+          // The number tenants and TuCasa call a landlord on is the one that was just checked.
+          after: async (user) => {
+            const { phoneNumber: phone, phoneNumberVerified } = user as { phoneNumber?: string; phoneNumberVerified?: boolean };
+            if (!phone || !phoneNumberVerified) return;
+            await pool.query(`UPDATE "landlord" SET "phoneNumber" = $1 WHERE "userId" = $2 AND "phoneNumber" IS DISTINCT FROM $1`, [phone, user.id]);
+          },
+        },
+      },
       session: {
         create: {
           // requireEmailVerification only covers email/password sign-in.
@@ -149,25 +215,10 @@ export const createAuthConfig = (
       },
     },
     emailVerification: {
-      // The frontend's /verify-email page sends the email itself on load,
-      // so don't send a second one at sign-up.
+      // The /verify-email page asks for the code itself, so sign-up doesn't send a second one.
       sendOnSignUp: false,
-      // Clicking the link signs the user in, as sign-up used to.
+      // The right code signs them in, as sign-up used to.
       autoSignInAfterVerification: true,
-      sendVerificationEmail: async (data, request) => {
-        try {
-          console.log('Sending email verification to:', data.user.email);
-          await mailService.sendEmailVerificationEmail(
-            data.user.email,
-            data.url,
-            data.user.name,
-          );
-          console.log('Email verification sent.');
-        } catch (error) {
-          console.error('Failed to send email verification:', error);
-          throw error;
-        }
-      },
     },
     socialProviders: {
       google: {
@@ -190,22 +241,47 @@ export const createAuthConfig = (
 
       jwt(),
       multiSession(),
+      emailOTP({
+        otpLength: 6,
+        expiresIn: CODE_MINUTES * 60,
+        allowedAttempts: 5,
+        disableSignUp: true,
+        storeOTP: 'hashed',
+        overrideDefaultEmailVerification: true,
+        sendVerificationOTP: async ({ email, otp }) => mailService.sendCodeEmail(email, otp, 'verify', CODE_MINUTES),
+      }),
+      twoFactor({
+        issuer: 'TuCasa',
+        otpOptions: {
+          period: CODE_MINUTES,
+          allowedAttempts: 5,
+          storeOTP: 'hashed',
+          sendOTP: async ({ user, otp }) => {
+            const { phoneNumber: phone, phoneNumberVerified } = user as { phoneNumber?: string; phoneNumberVerified?: boolean };
+            if (twilioService.canText && phone && phoneNumberVerified) await twilioService.text(phone, `${otp} is your TuCasa login code. Never share it with anyone.`);
+            else await mailService.sendCodeEmail(user.email, otp, 'login', CODE_MINUTES);
+          },
+        },
+      }),
       phoneNumber({
         // Full international form only, so one number can't be saved two ways.
         phoneNumberValidator: (phoneNumber) => /^\+[1-9]\d{9,14}$/.test(phoneNumber),
         // Codes and numbers are never logged: anyone reading the logs could use them.
-        sendOTP: async ({ phoneNumber }) => {
-          await twilioService.sendOTP(phoneNumber);
+        // "Call me with the code instead" asks with this header.
+        sendOTP: async ({ phoneNumber }, ctx) => {
+          await twilioService.sendOTP(phoneNumber, ctx?.headers?.get('x-code-by') === 'call' ? 'call' : 'sms');
         },
         verifyOTP: async ({ phoneNumber, code }) => {
-          const verificationResult = await twilioService.verifyOTP(
-            phoneNumber,
-            code,
-          );
-          if (verificationResult.status === 'approved') {
-            return true;
-          } else {
-            return false;
+          try {
+            const result = await twilioService.verifyOTP(phoneNumber, code);
+            return result.status === 'approved';
+          } catch (err) {
+            // Twilio forgets a code once it runs out, is used, or was guessed at too often.
+            if (err?.status === 404)
+              throw new APIError('BAD_REQUEST', { code: 'OTP_EXPIRED', message: 'This code has expired' });
+            if (err?.status === 429)
+              throw new APIError('TOO_MANY_REQUESTS', { code: 'TOO_MANY_ATTEMPTS', message: 'Too many tries. Send a new code.' });
+            throw err;
           }
         },
         allowedAttempts: 3,
@@ -216,3 +292,4 @@ export const createAuthConfig = (
       disabled: false,
     },
   });
+};

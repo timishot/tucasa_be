@@ -13,8 +13,10 @@ import {
   RefundPaymentDto,
 } from '@/common/dto/finance.dto';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
+import { CautionService } from '@/modules/refunds/caution.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { FinanceService } from './finance.service';
+import { StaffCan, Sees } from '@/modules/staff/staff-can';
 
 @ApiTags('Admin finance')
 @Controller('admin/finance')
@@ -23,6 +25,7 @@ export class FinanceController {
   constructor(
     private readonly finance: FinanceService,
     private readonly refunds: RefundsService,
+    private readonly caution: CautionService,
     private readonly payoutsService: PayoutsService,
   ) {}
 
@@ -39,24 +42,24 @@ export class FinanceController {
   }
 
   @Get('payments/:id')
+  @Sees('payments', { item: 'payment' })
   @ApiOperation({ summary: 'A payment with its split, ledger, events and refunds' })
   payment(@Param('id', ParseUUIDPipe) id: string) {
     return this.finance.paymentDetail(id);
   }
 
-  @Post('payments/:id/refund')
-  @ApiOperation({ summary: 'Refund a payment by Paystack or record a manual refund' })
-  refund(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: RefundPaymentDto,
-    @CurrentUser() user: Users,
-  ) {
-    return this.refunds.refundPayment(id, user.id, dto);
-  }
-
   @Get('refunds')
+  @Sees('payouts')
   @ApiOperation({ summary: 'Refunds sent or on their way' })
   listRefunds() {
+    return this.refunds.listRefunds();
+  }
+
+  @Post('refunds/:id/sent-by-hand')
+  @StaffCan('money', { item: 'refund', did: ({ name }) => `Recorded refund ${name} as sent by hand` })
+  @ApiOperation({ summary: "Record a caution fee sent by bank transfer after Paystack couldn't" })
+  async refundSentByHand(@Param('id', ParseUUIDPipe) id: string, @Body() dto: RecordTransferDto, @CurrentUser() user: Users) {
+    await this.caution.sentByHand(id, user.id, dto.reference.trim());
     return this.refunds.listRefunds();
   }
 
@@ -67,6 +70,7 @@ export class FinanceController {
   }
 
   @Post('payouts/:id/paid')
+  @StaffCan('money', { item: 'payout', did: ({ name }) => `Recorded a payout for ${name} as sent by hand` })
   @ApiOperation({ summary: "Record that a landlord's rent was sent" })
   recordPayout(
     @Param('id', ParseUUIDPipe) id: string,
@@ -77,6 +81,7 @@ export class FinanceController {
   }
 
   @Post('allocations/:id/recovered')
+  @StaffCan('money', { item: 'allocation', did: ({ name }) => `Recorded money back for booking ${name}` })
   @ApiOperation({ summary: 'A share refunded after payout has been paid back' })
   recovered(
     @Param('id', ParseUUIDPipe) id: string,
@@ -87,31 +92,17 @@ export class FinanceController {
   }
 
   @Get('payout-settings')
+  @Sees('payouts')
   @ApiOperation({ summary: 'Automatic payout settings and the last run' })
   payoutSettings() {
     return this.payoutsService.settings();
   }
 
   @Put('payout-settings')
-  @ApiOperation({ summary: 'Switch automatic payouts on/off and set the approval limit' })
+  @StaffCan('settings', { item: 'setting', did: ({ body }) => (body.autoEnabled ? 'Turned on daily payouts' : 'Turned off daily payouts') })
+  @ApiOperation({ summary: 'Switch the daily payouts on or off' })
   updatePayoutSettings(@Body() dto: PayoutSettingsDto, @CurrentUser() user: Users) {
-    return this.payoutsService.updateSettings(user.id, {
-      autoEnabled: dto.autoEnabled,
-      approvalThresholdKobo:
-        dto.approvalThresholdKobo === undefined ? undefined : (dto.approvalThresholdKobo ?? null),
-    });
-  }
-
-  @Post('payouts/run')
-  @ApiOperation({ summary: 'Send every ready landlord and agent share by Paystack now' })
-  runPayouts(@CurrentUser() user: Users) {
-    return this.payoutsService.runNow(user.id);
-  }
-
-  @Post('shares/:id/send')
-  @ApiOperation({ summary: 'Send one landlord or agent share by Paystack transfer (send, approve or retry)' })
-  sendShare(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
-    return this.payoutsService.send(id, user.id);
+    return this.payoutsService.updateSettings(user.id, dto);
   }
 
   @Get('ledger')
@@ -134,6 +125,7 @@ export class InvoicesController {
   constructor(private readonly finance: FinanceService) {}
 
   @Get('booking/:bookingId')
+  @Sees('bookings', { item: 'booking', param: 'bookingId' })
   @Roles([ROLE.ADMIN, ROLE.TENANT])
   @ApiOperation({ summary: 'Invoice for the payment that paid for a booking' })
   invoiceForBooking(@Param('bookingId', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
@@ -141,6 +133,7 @@ export class InvoicesController {
   }
 
   @Get(':paymentId')
+  @Sees('payments', { item: 'payment', param: 'paymentId' })
   @Roles([ROLE.ADMIN, ROLE.TENANT])
   @ApiOperation({ summary: 'Invoice for a paid booking' })
   invoice(@Param('paymentId', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {

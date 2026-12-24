@@ -8,10 +8,41 @@ import {
   IsNotEmpty,
   ArrayMaxSize,
   ArrayMinSize,
+  Length,
+  ValidateNested,
 } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
-export class CreateMediaDto {
+export class Photo360Dto {
+  @ApiProperty({ example: 'https://example.com/living-room-360.jpg' })
+  @IsUrl()
+  url: string;
+
+  @ApiProperty({ example: 'Living room', description: 'The room it shows' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @Length(1, 40, { message: 'Name the room in up to 40 characters' })
+  room: string;
+}
+
+/** The parts of a home tour beside photos and video. */
+class HomeTourDto {
+  @ApiPropertyOptional({ type: [Photo360Dto], description: '360° photos, one per room' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12, { message: 'Add up to 12 360° photos' })
+  @ValidateNested({ each: true })
+  @Type(() => Photo360Dto)
+  photos360?: Photo360Dto[];
+
+  @ApiPropertyOptional({ nullable: true, description: 'A drawing or photo of the layout. Null removes it.' })
+  @IsOptional()
+  @IsUrl()
+  floorPlanUrl?: string | null;
+}
+
+export class CreateMediaDto extends HomeTourDto {
   @ApiPropertyOptional({
     type: [String],
     example: [
@@ -43,7 +74,7 @@ export class CreateMediaDto {
   youtubeUrl?: string;
 }
 
-export class UpdateMediaDto {
+export class UpdateMediaDto extends HomeTourDto {
   @ApiPropertyOptional({
     type: [String],
     example: [

@@ -33,6 +33,13 @@ export class Media {
   @Column({ nullable: true })
   youtubeUrl: string;
 
+  /** 360° photos, one per room, in the order tenants see them. */
+  @Column({ type: 'jsonb', default: [] })
+  photos360: { url: string; room: string }[];
+
+  @Column({ type: 'varchar', nullable: true })
+  floorPlanUrl: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

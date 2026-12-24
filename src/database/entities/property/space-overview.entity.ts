@@ -9,7 +9,10 @@ import {
   JoinColumn,
   Index,
 } from 'typeorm';
+import type { RoomDto } from '@/common/dto/room.dto';
 import { Property } from './property.entity';
+
+export type Furnishing = 'no' | 'partly' | 'fully';
 
 export enum HousemateGender {
   MALE = 'male',
@@ -57,6 +60,15 @@ export class SpaceOverview {
 
   @Column({ type: 'json', nullable: true })
   bedroomFeatures: string[];
+
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  floor: string | null;
+
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  furnishing: Furnishing | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  rooms: RoomDto[] | null;
 
   @CreateDateColumn()
   createdAt: Date;

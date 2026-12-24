@@ -35,17 +35,52 @@ import { Property, PropertyStatus } from '@entities/property/property.entity';
 import { RentalConditions } from '@entities/property/rental-conditions.entity';
 import { Users } from '@database/entities';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
+import { AgreementsService } from '@/modules/agreements/agreements.service';
 import { AgentsService } from '@/modules/agents/agents.service';
+import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
+import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { personName } from '@/common/utils/format';
+import { bankProblem } from '@/modules/payouts/bank-problem';
+import { inspectionEarnings } from '@/modules/payouts/inspection-earnings';
 import { payoutAvailableAt, shareStage } from '@/common/utils/working-days';
 import { Landlord } from '@entities/landlord/landlord.entity';
-import { approvalCovers } from '@/modules/booking/booking-rules';
+import { approvalCovers, newBookingReference, RENTED_TO_ANOTHER } from '@/modules/booking/booking-rules';
+import { nextStay, startOfDay } from '@/modules/booking/tenancy';
+import { Renewal } from '@entities/renewal/renewal.entity';
+import { feesTotal, homeFees } from './home-fees';
+import { isKeptCaution } from './landlord-share';
+import { RenewalNoticesService } from '@/modules/renewals/renewal-notices.service';
 
 /** An agent's share taken back by a refund, and whether they already had it. */
 export type ReversedAgentShare = { id: string; paidOut: boolean };
 
 /** Why money that reached Paystack didn't get the tenant the home. */
-export type NotWonCause = 'rented' | 'approval_ended' | 'duplicate' | 'refunded';
+export type NotWonCause = 'rented' | 'approval_ended' | 'duplicate' | 'refunded' | 'offer_changed';
+
+type Outcome = { won: boolean; reason?: string; cause?: NotWonCause };
+
+export interface PaymentResult {
+  status: string;
+  paymentId?: string;
+  /** For another year that went through, the new year's booking. */
+  bookingId?: string;
+  /** Set when this paid for another year: the booking for the year that is ending. */
+  renewalOf?: string;
+  reason?: string;
+  cause?: NotWonCause;
+}
+
+/** What a tenant pays, in kobo. */
+interface Breakdown {
+  rentKobo: number;
+  commissionKobo: number;
+  /** The landlord's own fees. */
+  additionalFeesKobo: number;
+  /** Held by TuCasa and given back when they move out. */
+  cautionKobo: number;
+  total: number;
+}
 
 @Injectable()
 export class PaymentsService {
@@ -66,6 +101,10 @@ export class PaymentsService {
     private readonly config: ConfigService,
     private readonly pricing: PricingService,
     private readonly viewings: ViewingsService,
+    private readonly identity: IdentityCheckService,
+    private readonly news: TenantNewsService,
+    private readonly renewalNotices: RenewalNoticesService,
+    private readonly agreements: AgreementsService,
   ) {}
 
   // ═════════════════════════════════════════════════════════════
@@ -78,12 +117,15 @@ export class PaymentsService {
   ): Promise<{ authorizationUrl: string; reference: string }> {
     const booking = await this.dataSource.getRepository(Booking).findOne({
       where: { id: bookingId },
-      relations: ['property', 'property.landlord'],
+      relations: ['property', 'property.landlord', 'property.landlord.user'],
     });
 
     if (!booking) throw new NotFoundException('Booking not found');
+    if (booking.property.landlord?.user?.banned)
+      throw new BadRequestException("You can't pay for this home right now. We're looking into it and will be in touch.");
     if (booking.userId !== user.id)
       throw new ForbiddenException('You cannot pay for this booking');
+    await this.identity.assertReady(user.id, 'pay');
 
     // ── 1. Only CONFIRMED bookings can be paid ─────────────────
     if (booking.status !== BookingStatus.CONFIRMED) {
@@ -136,35 +178,90 @@ export class PaymentsService {
       );
     }
 
-    // ── 5. Reuse existing pending payment if valid ─────────────
+    // ── 5. Work out the shares ─────────────────────────────────
+    const breakdown = await this.calculateBookingBreakdown(booking);
+    // Up to ₦5,000 (more in some areas) of what the tenant paid for viewings in the last 30 days
+    // comes off TuCasa's service fee (never more than half of it).
+    const { creditKobo } = await this.viewings.creditFor(user.id, breakdown.commissionKobo, booking.propertyId);
+    breakdown.commissionKobo -= creditKobo;
+    breakdown.total -= creditKobo;
+
+    // ── 6. Go back to a payment they started, unless the price has changed ──
     const existingPending = await this.paymentRepo.findOne({
       where: { bookingId: booking.id, status: PaymentStatus.PENDING },
       order: { createdAt: 'DESC' },
     });
-    if (existingPending?.authorizationUrl) {
+    if (existingPending?.authorizationUrl && Number(existingPending.amountKobo) === breakdown.total) {
       return {
         authorizationUrl: existingPending.authorizationUrl,
         reference: existingPending.reference,
       };
     }
-    if (existingPending) {
-      existingPending.status = PaymentStatus.FAILED;
-      existingPending.failureReason = 'Superseded by new attempt';
-      await this.paymentRepo.save(existingPending);
-    }
-
-    // ── 6. Create payment record ───────────────────────────────
-    const breakdown = await this.calculateBookingBreakdown(booking);
-    // Up to ₦5,000 of what the tenant paid for viewings in the last 30 days
-    // comes off TuCasa's service fee (never more than half of it).
-    const { creditKobo } = await this.viewings.creditFor(user.id, breakdown.commissionKobo);
-    breakdown.commissionKobo -= creditKobo;
-    breakdown.total -= creditKobo;
-    const totalKobo = breakdown.total;
+    await this.supersede(existingPending);
 
     // An agent who accepted this booking earns their share of the rent,
     // paid out of the landlord's part. The tenant pays the same either way.
     const agentCut = await this.agents.agentCutForBooking(booking);
+    return this.startPayment(user, booking, breakdown, agentCut, null);
+  }
+
+  /** Pays for another year. RenewalsService has checked that the offer still stands. */
+  async initializeRenewal(
+    renewal: Renewal,
+    booking: Booking,
+    user: Users,
+  ): Promise<{ authorizationUrl: string; reference: string }> {
+    await this.identity.assertReady(user.id, 'pay');
+    const rentKobo = renewal.rent! * 100;
+    const commissionKobo = Math.round(rentKobo * (await this.pricing.serviceFeeRate(booking.propertyId)));
+    const total = rentKobo + commissionKobo;
+
+    const pending = await this.paymentRepo.findOne({
+      where: { renewalId: renewal.id, status: PaymentStatus.PENDING },
+      order: { createdAt: 'DESC' },
+      relations: ['allocations'],
+    });
+    if (pending?.authorizationUrl && this.rentIn(pending) === rentKobo && Number(pending.amountKobo) === total) {
+      return { authorizationUrl: pending.authorizationUrl, reference: pending.reference };
+    }
+    await this.supersede(pending);
+
+    // The agent looking after the home now earns on the new year.
+    const agent = await this.agents.agentLookingAfter(booking.propertyId);
+    const agentCut = agent
+      ? await this.agents.agentCutForBooking({
+          confirmedBy: agent.userId,
+          confirmedAt: new Date(),
+          propertyId: booking.propertyId,
+        })
+      : null;
+    return this.startPayment(user, booking, { rentKobo, commissionKobo, additionalFeesKobo: 0, cautionKobo: 0, total }, agentCut, renewal.id);
+  }
+
+  private async supersede(pending: Payment | null) {
+    if (!pending) return;
+    await this.paymentRepo.update(
+      { id: pending.id, status: PaymentStatus.PENDING },
+      { status: PaymentStatus.FAILED, failureReason: 'Superseded by new attempt' },
+    );
+  }
+
+  /** The rent in a payment, before the agent's share comes off. Only for payments with no landlord fees in them. */
+  private rentIn(payment: Payment): number {
+    return payment.allocations
+      .filter((a) => a.type === AllocationType.RENT || a.type === AllocationType.AGENT_COMMISSION)
+      .reduce((t, a) => t + Number(a.amountKobo), 0);
+  }
+
+  /** Records the payment and who gets what from it, then opens Paystack. */
+  private async startPayment(
+    user: Users,
+    booking: Booking,
+    breakdown: Breakdown,
+    agentCut: Awaited<ReturnType<AgentsService['agentCutForBooking']>>,
+    renewalId: string | null,
+  ): Promise<{ authorizationUrl: string; reference: string }> {
+    const totalKobo = breakdown.total;
     const agentKobo = agentCut
       ? Math.round((breakdown.rentKobo * agentCut.commissionPct) / 100)
       : 0;
@@ -175,6 +272,7 @@ export class PaymentsService {
 
     const payment = this.paymentRepo.create({
       bookingId: booking.id,
+      renewalId,
       tenantId: user.id,
       reference,
       amountKobo: totalKobo,
@@ -208,6 +306,17 @@ export class PaymentsService {
           amountKobo: breakdown.commissionKobo,
           beneficiaryType: BeneficiaryType.TU_CASA,
         },
+        // TuCasa holds it until they move out.
+        ...(breakdown.cautionKobo > 0
+          ? [
+              {
+                bookingId: booking.id,
+                type: AllocationType.CAUTION_FEE,
+                amountKobo: breakdown.cautionKobo,
+                beneficiaryType: BeneficiaryType.TENANT,
+              },
+            ]
+          : []),
       ],
     });
     await this.paymentRepo.save(payment);
@@ -252,15 +361,18 @@ export class PaymentsService {
   async verifyAndConfirm(
     reference: string,
     source: PaymentEventSource,
-  ): Promise<{ status: string; paymentId?: string; bookingId?: string; reason?: string; cause?: NotWonCause }> {
+  ): Promise<PaymentResult> {
     const payment = await this.paymentRepo.findOne({ where: { reference } });
     if (!payment) throw new NotFoundException('Payment reference not found');
+    const renewalOf = payment.renewalId
+      ? (await this.dataSource.getRepository(Renewal).findOne({ where: { id: payment.renewalId } }))?.bookingId
+      : undefined;
 
     if (payment.status === PaymentStatus.SUCCESS) {
       this.logger.log(
         `Payment ${reference} already SUCCESS, skipping re-processing`,
       );
-      return { status: 'already_processed', paymentId: payment.id, bookingId: payment.bookingId };
+      return { status: 'already_processed', paymentId: payment.id, bookingId: payment.bookingId, renewalOf };
     }
 
     // Already given back: checking it again must never win the home.
@@ -270,6 +382,7 @@ export class PaymentsService {
         cause: 'refunded',
         paymentId: payment.id,
         bookingId: payment.bookingId,
+        renewalOf,
         reason: 'This payment was refunded',
       };
     }
@@ -301,7 +414,7 @@ export class PaymentsService {
         payment.failureReason = 'Paystack reported failure';
         await this.paymentRepo.save(payment);
       }
-      return { status: verifyResult.status, paymentId: payment.id, bookingId: payment.bookingId };
+      return { status: verifyResult.status, paymentId: payment.id, bookingId: payment.bookingId, renewalOf };
     }
 
     if (verifyResult.amountKobo !== Number(payment.amountKobo)) {
@@ -323,7 +436,11 @@ export class PaymentsService {
     }
 
     // ── Atomic winner determination ────────────────────────────
-    let outcome: { won: boolean; reason?: string; cause?: NotWonCause } = { won: false };
+    let outcome: Outcome = { won: false };
+    /** Other tenants' requests this payment closed. Only set by the call that won the home. */
+    let closed: string[] | null = null;
+    /** The new year's booking. Only set by the call that made it. */
+    let renewedAs: string | null = null;
 
     await this.dataSource.transaction(async (manager) => {
       const found = await manager.findOne(Booking, {
@@ -352,6 +469,14 @@ export class PaymentsService {
       if (!lockedPayment) throw new NotFoundException('Payment not found');
       if (lockedPayment.status === PaymentStatus.SUCCESS) {
         outcome = { won: true };
+        payment.bookingId = lockedPayment.bookingId;
+        return;
+      }
+
+      if (lockedPayment.renewalId) {
+        const made = await this.renewTenancy(manager, booking, lockedProperty, lockedPayment, verifyResult);
+        outcome = made.outcome;
+        if (made.bookingId) payment.bookingId = renewedAs = made.bookingId;
         return;
       }
 
@@ -397,11 +522,7 @@ export class PaymentsService {
       lockedPayment.allocations = allocations;
 
       // ── WIN PATH ──────────────────────────────────────────
-      lockedPayment.status = PaymentStatus.SUCCESS;
-      lockedPayment.paystackReference = verifyResult.transactionId;
-      lockedPayment.paidAt = verifyResult.paidAt || new Date();
-      lockedPayment.channel = this.mapChannel(verifyResult.channel);
-      lockedPayment.gatewayResponse = verifyResult.gatewayResponse;
+      this.markPaid(lockedPayment, verifyResult);
       await manager.save(lockedPayment);
 
       // Shares are held two working days before they can be paid out.
@@ -413,10 +534,13 @@ export class PaymentsService {
       );
       allocations.forEach((a) => (a.availableAt = availableAt));
 
+      const agreed = await this.agreements.start(manager, booking.id, lockedPayment.paidAt);
+      const listed = lockedProperty.price ? Math.round(Number(lockedProperty.price)) : null;
       await manager.update(Booking, booking.id, {
         status: BookingStatus.COMPLETED,
         confirmedAt: booking.confirmedAt || new Date(),
         completedAt: new Date(),
+        agreedRent: agreed ? Math.round(agreed.rentKobo / 100) : listed,
         paymentWindowExpiresAt: null,
         cancellationReason: null,
       });
@@ -436,8 +560,9 @@ export class PaymentsService {
       for (const loser of losers) {
         loser.status = BookingStatus.CANCELLED;
         loser.cancelledAt = new Date();
-        loser.cancellationReason = 'Property has been rented to another tenant';
+        loser.cancellationReason = RENTED_TO_ANOTHER;
       }
+      closed = losers.map((l) => l.id);
       if (losers.length > 0) {
         await manager.save(losers);
         this.logger.log(
@@ -450,7 +575,19 @@ export class PaymentsService {
     });
 
     // ── WIN: return success ────────────────────────────────────
+    if (outcome.won && payment.renewalId) {
+      if (renewedAs) {
+        void this.renewalNotices.renewed(payment.renewalId);
+        void this.agreements.sendCopies(renewedAs);
+      }
+      this.logger.log(`Payment ${reference} renewed booking ${renewalOf}`);
+      return { status: 'success', paymentId: payment.id, bookingId: payment.bookingId, renewalOf };
+    }
     if (outcome.won) {
+      if (closed) {
+        void this.news.rented(payment.bookingId, closed);
+        void this.agreements.sendCopies(payment.bookingId);
+      }
       try {
         const booking = await this.dataSource.getRepository(Booking).findOne({ where: { id: payment.bookingId } });
         if (booking) {
@@ -478,6 +615,11 @@ export class PaymentsService {
     payment.failureReason = `${outcome.reason}. Refund required.`;
     await this.paymentRepo.save(payment);
 
+    if (payment.renewalId) {
+      void this.renewalNotices.paidTooLate(payment.renewalId, payment.id, Number(payment.amountKobo));
+      return { status: 'lost_race', cause: outcome.cause, paymentId: payment.id, bookingId: payment.bookingId, renewalOf, reason: outcome.reason };
+    }
+
     // Close the request if it is still open. One that was already closed
     // keeps its own reason, and a paid one (a duplicate payment) stays paid.
     const ended = outcome.cause === 'approval_ended';
@@ -494,9 +636,11 @@ export class PaymentsService {
         : {
             status: BookingStatus.CANCELLED,
             cancelledAt: new Date(),
-            cancellationReason: 'Property has been rented to another tenant',
+            cancellationReason: RENTED_TO_ANOTHER,
           },
     );
+
+    void this.news.paidTooLate(payment.bookingId, Number(payment.amountKobo), outcome.cause);
 
     return {
       status: 'lost_race',
@@ -511,87 +655,108 @@ export class PaymentsService {
   // HELPERS
   // ═════════════════════════════════════════════════════════════
 
-  private async calculateBookingBreakdown(booking: Booking): Promise<{
-    rentKobo: number;
-    commissionKobo: number;
-    additionalFeesKobo: number;
-    total: number;
-  }> {
-    const property = booking.property;
-    if (!property?.price)
-      throw new BadRequestException('Property price is not set');
+  private markPaid(payment: Payment, paid: Awaited<ReturnType<PaystackService['verify']>>) {
+    payment.status = PaymentStatus.SUCCESS;
+    payment.paystackReference = paid.transactionId;
+    payment.paidAt = paid.paidAt || new Date();
+    payment.channel = this.mapChannel(paid.channel);
+    payment.gatewayResponse = paid.gatewayResponse;
+  }
 
-    const rentKobo = Math.round(Number(property.price) * 100);
-    const commissionKobo = Math.round(rentKobo * (await this.pricing.serviceFeeRate()));
-
-    const rentalConditions = await this.rentalConditionsRepo.findOne({
-      where: { propertyId: property.id },
-      relations: ['customFees'],
+  /**
+   * Another year is paid for: it becomes a booking of its own, so its receipt,
+   * payout, refund and 48 hours to cancel all work like any other booking's.
+   */
+  private async renewTenancy(
+    manager: EntityManager,
+    booking: Booking,
+    property: Property,
+    payment: Payment,
+    paid: Awaited<ReturnType<PaystackService['verify']>>,
+  ): Promise<{ outcome: Outcome; bookingId?: string }> {
+    const lost = (cause: NotWonCause, reason: string) => ({ outcome: { won: false, cause, reason } });
+    const renewal = await manager.findOne(Renewal, {
+      where: { id: payment.renewalId! },
+      lock: { mode: 'pessimistic_write' },
     });
+    const paidAt = paid.paidAt || new Date();
+    if (!renewal) return lost('approval_ended', 'The offer of another year is gone');
+    if (renewal.status === 'renewed') return lost('duplicate', 'This year was already paid for');
+    if (booking.status !== BookingStatus.COMPLETED) return lost('approval_ended', 'The stay had ended when the tenant paid');
+    if (!['offered', 'price_asked'].includes(renewal.status) || !renewal.payBy || paidAt > renewal.payBy)
+      return lost('approval_ended', `The offer of another year had ended when the tenant paid (${renewal.status})`);
 
-    let additionalFeesKobo = 0;
-    if (rentalConditions) {
-      if (
-        rentalConditions.hasDamageFee &&
-        rentalConditions.damageType === 'non_refundable' &&
-        rentalConditions.damageFee
-      )
-        additionalFeesKobo += Math.round(
-          Number(rentalConditions.damageFee) * 100,
-        );
+    const allocations = await manager.find(PaymentAllocation, { where: { paymentId: payment.id } });
+    payment.allocations = allocations;
+    if (this.rentIn(payment) !== renewal.rent! * 100) return lost('offer_changed', 'The rent offered changed before the tenant paid');
 
-      if (
-        rentalConditions.hasMiscellaneousFee &&
-        rentalConditions.miscellaneousType === 'separate' &&
-        rentalConditions.miscellaneousFee
-      )
-        additionalFeesKobo += Math.round(
-          Number(rentalConditions.miscellaneousFee) * 100,
-        );
+    const agentUser = allocations.find((a) => a.type === AllocationType.AGENT_COMMISSION)?.agentId;
+    const next = nextStay({ moveInDate: booking.moveInDate, property });
+    const year = await manager.save(
+      manager.create(Booking, {
+        bookingReference: newBookingReference(),
+        userId: booking.userId,
+        propertyId: booking.propertyId,
+        moveInDate: next.from as unknown as Date,
+        numberOfPeople: booking.numberOfPeople,
+        status: BookingStatus.COMPLETED,
+        confirmedAt: renewal.offeredAt ?? new Date(),
+        confirmedBy: (agentUser && (await this.agents.userOf(agentUser))) || undefined,
+        completedAt: new Date(),
+        agreedRent: renewal.rent,
+        renewedFromId: booking.id,
+      }),
+    );
 
-      if (rentalConditions.customFees && rentalConditions.customFees.length > 0)
-        for (const fee of rentalConditions.customFees)
-          if (fee.type === 'separate' && fee.amount)
-            additionalFeesKobo += Math.round(Number(fee.amount) * 100);
+    this.markPaid(payment, paid);
+    payment.bookingId = year.id;
+    await manager.update(Payment, payment.id, {
+      status: payment.status,
+      paystackReference: payment.paystackReference,
+      paidAt: payment.paidAt,
+      channel: payment.channel,
+      gatewayResponse: payment.gatewayResponse,
+      bookingId: year.id,
+    });
+    // The landlord is paid when the new year starts, and never inside the usual hold.
+    const held = payoutAvailableAt(payment.paidAt);
+    const starts = startOfDay(next.from);
+    const availableAt = starts > held ? starts : held;
+    await manager.update(PaymentAllocation, { paymentId: payment.id }, { availableAt, bookingId: year.id });
+    await manager.update(Renewal, renewal.id, { status: 'renewed', newBookingId: year.id, paidAt: payment.paidAt });
+    await this.writeLedgerEntries(manager, payment);
+    return { outcome: { won: true }, bookingId: year.id };
+  }
 
-      if (
-        rentalConditions.electricityType === 'separate' &&
-        rentalConditions.electricityFee
-      )
-        additionalFeesKobo += Math.round(
-          Number(rentalConditions.electricityFee) * 100,
-        );
+  /** A paid year was refunded, so the offer it came from is open again while there's time. */
+  async reopenRenewalIn(manager: EntityManager, bookingId: string) {
+    await manager.update(Renewal, { newBookingId: bookingId, status: 'renewed' }, { status: 'offered', newBookingId: null, paidAt: null });
+  }
 
-      if (
-        rentalConditions.waterType === 'separate' &&
-        rentalConditions.waterFee
-      )
-        additionalFeesKobo += Math.round(
-          Number(rentalConditions.waterFee) * 100,
-        );
+  /** From the agreement both sides agreed to; from the listing for a yes given before TuCasa had agreements. */
+  /** What a booking costs before it's paid, for staff. Null when it can't be worked out. */
+  async quote(bookingId: string): Promise<Breakdown | null> {
+    const booking = await this.dataSource.getRepository(Booking).findOne({ where: { id: bookingId }, relations: ['property'] });
+    return booking?.property ? this.calculateBookingBreakdown(booking).catch(() => null) : null;
+  }
 
-      if (
-        rentalConditions.wasteDisposalType === 'separate' &&
-        rentalConditions.wasteDisposalFee
-      )
-        additionalFeesKobo += Math.round(
-          Number(rentalConditions.wasteDisposalFee) * 100,
-        );
-
-      if (
-        rentalConditions.internetType === 'separate' &&
-        rentalConditions.internetFee
-      )
-        additionalFeesKobo += Math.round(
-          Number(rentalConditions.internetFee) * 100,
-        );
-    }
+  private async calculateBookingBreakdown(booking: Booking): Promise<Breakdown> {
+    const agreed = await this.agreements.toPayFor(booking.id);
+    const property = booking.property;
+    const rentKobo = agreed?.rentKobo ?? Math.round((Number(property?.price) || 0) * 100);
+    if (!rentKobo) throw new BadRequestException('Property price is not set');
+    const { fees, cautionKobo } =
+      agreed ?? homeFees(await this.rentalConditionsRepo.findOne({ where: { propertyId: property.id }, relations: ['customFees'] }));
+    const additionalFeesKobo = feesTotal(fees);
+    const rate = booking.serviceFeePct != null ? booking.serviceFeePct / 100 : await this.pricing.serviceFeeRate(booking.propertyId);
+    const commissionKobo = Math.round(rentKobo * rate);
 
     return {
       rentKobo,
       commissionKobo,
       additionalFeesKobo,
-      total: rentKobo + commissionKobo + additionalFeesKobo,
+      cautionKobo,
+      total: rentKobo + commissionKobo + additionalFeesKobo + cautionKobo,
     };
   }
 
@@ -632,13 +797,11 @@ export class PaymentsService {
     payload: Record<string, any>;
     signatureValid: boolean;
   }): Promise<void> {
-    const existing = await this.eventRepo.findOne({
-      where: { eventKey: params.eventKey },
-    });
-    if (existing) return;
-
-    await this.eventRepo.save(
-      this.eventRepo.create({
+    // Paystack's message and the tenant coming back can arrive together.
+    await this.eventRepo
+      .createQueryBuilder()
+      .insert()
+      .values({
         paymentId: params.paymentId || undefined,
         eventKey: params.eventKey,
         eventType: params.eventType,
@@ -647,8 +810,9 @@ export class PaymentsService {
         signatureValid: params.signatureValid,
         processingStatus: PaymentEventProcessingStatus.PROCESSED,
         processedAt: new Date(),
-      }),
-    );
+      })
+      .orIgnore()
+      .execute();
   }
 
   private mapChannel(channel: string): PaymentChannel {
@@ -769,7 +933,7 @@ export class PaymentsService {
   // LANDLORD EARNINGS
   // ═════════════════════════════════════════════════════════════
 
-  /** The signed-in landlord's rent from paid bookings, by stage. */
+  /** The signed-in landlord's rent, and what they kept of caution fees, by stage. */
   async landlordEarnings(userId: string) {
     const landlord = await this.dataSource
       .getRepository(Landlord)
@@ -788,8 +952,7 @@ export class PaymentsService {
       .leftJoinAndSelect('a.booking', 'booking')
       .leftJoinAndSelect('booking.user', 'tenant')
       .leftJoinAndSelect('booking.property', 'property')
-      .where('a.type = :type', { type: AllocationType.RENT })
-      .andWhere('a.beneficiaryId = :landlordId', { landlordId: landlord.id })
+      .where('a.beneficiaryId = :landlordId', { landlordId: landlord.id })
       .orderBy('payment.paidAt', 'DESC')
       .getMany();
 
@@ -824,8 +987,11 @@ export class PaymentsService {
         [PayoutStatus.FAILED, PayoutStatus.REVERSED].includes(payout.status);
       return {
         id: r.id,
+        kind: 'rent' as const,
         amountKobo: Number(r.amountKobo),
-        agentShareKobo: agentByPayment.get(r.paymentId) ?? 0,
+        /** Money they kept from a caution fee, not rent. */
+        forCaution: isKeptCaution(r),
+        agentShareKobo: isKeptCaution(r) ? 0 : agentByPayment.get(r.paymentId) ?? 0,
         currency: r.payment?.currency ?? 'NGN',
         stage,
         availableAt,
@@ -833,7 +999,7 @@ export class PaymentsService {
         releasedAt: r.releasedAt,
         refundedAt: r.refundedAt,
         /** Why the last transfer to the landlord's bank didn't go through. */
-        payoutFailure: failed ? payout!.failureReason || 'Your bank returned the payment.' : null,
+        payoutFailure: failed ? bankProblem(payout!.failureReason) : null,
         payoutFailedAt: failed ? payout!.updatedAt : null,
         booking: r.booking
           ? {
@@ -851,14 +1017,40 @@ export class PaymentsService {
           : null,
       };
     });
+    const inspections = (await inspectionEarnings(this.dataSource, userId)).map((e) => ({
+      id: `inspection:${e.viewing.id}`,
+      kind: 'inspection' as const,
+      amountKobo: e.amountKobo,
+      forCaution: false,
+      agentShareKobo: 0,
+      currency: 'NGN',
+      stage: e.stage,
+      availableAt: null,
+      paidByTenantAt: e.viewing.startsAt,
+      releasedAt: e.releasedAt,
+      refundedAt: null,
+      payoutFailure: e.failure,
+      payoutFailedAt: e.failedAt,
+      booking: {
+        id: e.viewing.bookingId,
+        bookingReference: null,
+        propertyId: e.viewing.propertyId,
+        propertyAddress: e.viewing.property?.address ?? null,
+        propertyListingType: e.viewing.property?.listingType ?? null,
+        propertyLga: e.viewing.property?.lga ?? null,
+        tenantName: personName(e.viewing.tenant),
+      },
+    }));
+    const all = [...items, ...inspections].sort((a, b) => Number(b.paidByTenantAt ?? 0) - Number(a.paidByTenantAt ?? 0));
     const total = (stage: string) =>
-      items.filter((i) => i.stage === stage).reduce((t, i) => t + i.amountKobo, 0);
+      all.filter((i) => i.stage === stage).reduce((t, i) => t + i.amountKobo, 0);
     return {
+      heldKobo: total('held'),
       pendingKobo: total('pending'),
       availableKobo: total('available'),
       paidKobo: total('paid'),
       payoutDetails: this.payoutDetailsOf(landlord),
-      items,
+      items: all,
     };
   }
 

@@ -35,22 +35,28 @@ export function toPublicLandlord(landlord: any) {
     id: landlord.id,
     userId: landlord.userId,
     type: landlord.type,
+    /** What tenants see an agency as. */
+    businessName: landlord.type === 'agency' ? (landlord.businessName ?? null) : null,
     status: landlord.status,
     verifiedAt: landlord.verifiedAt ?? null,
     createdAt: landlord.createdAt,
     ...(landlord.user !== undefined
-      ? { user: toPublicUser(landlord.user) }
+      ? { user: toPublicUser(landlord.user), about: landlord.user?.bio ?? null, languages: landlord.user?.languages ?? null }
       : {}),
   };
 }
 
-/** A property with its landlord reduced to the public view. */
 /** Rounds a coordinate to about 500 m, so others see the area but not the gate. */
 const roughly = (n: unknown) => (typeof n === 'number' ? Math.round(n * 200) / 200 : n);
 
+/** Between TuCasa and the landlord: nobody else sees these. */
+const PRIVATE_TO_HOME = ['flat', 'zoneId', 'sentAt', 'changesAsked', 'changesAskedAt', 'changesNeedVisit', 'turnedDownFor', 'visitNudges', 'removedAt', 'agentChecks', 'listedById', 'forLandlordSince', 'landlordApprovedAt', 'sentBackAt', 'sentBackAbout', 'sentBackNote', 'landlordNudges', 'forIdCheckSince', 'newPin', 'agentChange', 'verifiedBy', 'takenFromId', 'takenAt', 'listForMe', 'filledById', 'filledAt', 'forYesSince', 'yesTextedAt', 'yesHow', 'papers'];
+
+/** A property with its landlord reduced to the public view. */
 export function toPublicProperty<T extends { landlord?: any; latitude?: any; longitude?: any }>(property: T): T {
   if (!property) return property;
   const located = { ...property, latitude: roughly(property.latitude), longitude: roughly(property.longitude) };
+  for (const key of PRIVATE_TO_HOME) delete (located as Record<string, unknown>)[key];
   if (property.landlord === undefined) return located;
   return { ...located, landlord: toPublicLandlord(property.landlord) };
 }

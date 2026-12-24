@@ -20,3 +20,4 @@ export {
   LedgerAccountCode,
 } from './ledger-entry.entity';
 export { Inspection, InspectionStatus } from './inspection.entity';
+export * from './fee-rule.entity';

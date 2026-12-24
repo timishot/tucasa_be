@@ -47,17 +47,7 @@ export class RefundPaymentDto {
 }
 
 export class PayoutSettingsDto {
-  @ApiPropertyOptional({ description: 'Send ready shares by Paystack transfer every working morning' })
-  @IsOptional() @IsBoolean()
-  autoEnabled?: boolean;
-
-  @ApiPropertyOptional({ description: 'Shares above this (kobo) wait for approval; null for no limit', nullable: true })
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0)
-  approvalThresholdKobo?: number | null;
-}
-
-export class PricingSettingsDto {
-  @ApiProperty({ description: "TuCasa's service fee, as a percentage of the rent", example: 10 })
-  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(50)
-  serviceFeePct: number;
+  @ApiProperty({ description: 'Send what is due by Paystack transfer every working morning' })
+  @IsBoolean()
+  autoEnabled: boolean;
 }

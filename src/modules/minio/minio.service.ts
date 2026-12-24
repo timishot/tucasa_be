@@ -1,12 +1,19 @@
 import {
   S3Client,
+  HeadObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   PutBucketPolicyCommand,
+  HeadBucketCommand,
+  CreateBucketCommand,
+  DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+
+/** Marks a stored address as a key in the private store rather than a web address. */
+export const PRIVATE_FILE = 'private:';
 
 @Injectable()
 export class MinioService implements OnModuleInit {
@@ -20,6 +27,8 @@ export class MinioService implements OnModuleInit {
    */
   private readonly internalClient: S3Client;
   private readonly bucketName: string;
+  /** IDs go here. It has no access policy, so only short-lived signed links can read it. */
+  private readonly privateBucket: string;
 
   constructor(private readonly configService: ConfigService) {
     this.s3Client = this.createClient(
@@ -30,6 +39,10 @@ export class MinioService implements OnModuleInit {
       ? this.createClient(internal)
       : this.s3Client;
     this.bucketName = this.configService.get<string>('MINIO_BUCKET_NAME') || '';
+    this.privateBucket =
+      this.configService.get<string>('MINIO_PRIVATE_BUCKET_NAME') || `${this.bucketName}-private`;
+    if (this.privateBucket === this.bucketName)
+      throw new Error('MINIO_PRIVATE_BUCKET_NAME must not be the public bucket');
   }
 
   private createClient(endpoint?: string) {
@@ -64,6 +77,7 @@ export class MinioService implements OnModuleInit {
    */
   async onModuleInit() {
     if (!this.bucketName) return;
+    await this.ensurePrivateBucket();
     const policy = {
       Version: '2012-10-17',
       Statement: [
@@ -93,6 +107,58 @@ export class MinioService implements OnModuleInit {
     }
   }
 
+  private async ensurePrivateBucket() {
+    const Bucket = this.privateBucket;
+    try {
+      await this.internalClient.send(new HeadBucketCommand({ Bucket }));
+    } catch {
+      try {
+        await this.internalClient.send(new CreateBucketCommand({ Bucket }));
+        this.logger.log(`Private bucket "${Bucket}" created`);
+      } catch (err) {
+        this.logger.error(`No private bucket "${Bucket}", so IDs can't be uploaded: ${err.message}`);
+      }
+    }
+  }
+
+  /** Keeps a file nobody can open without a link from `privateLink`. */
+  async putPrivate(key: string, body: Buffer, contentType: string): Promise<void> {
+    try {
+      await this.internalClient.send(
+        new PutObjectCommand({ Bucket: this.privateBucket, Key: key, Body: body, ContentType: contentType }),
+      );
+    } catch (err) {
+      this.logger.error(`Private upload failed: ${err.message}`);
+      throw new ServiceUnavailableException("Your photo didn't upload. Try again in a moment.");
+    }
+  }
+
+  /** A link to a private file that stops working after five minutes. */
+  privateLink(key: string, contentType?: string): Promise<string> {
+    return getSignedUrl(
+      this.s3Client,
+      new GetObjectCommand({
+        Bucket: this.privateBucket,
+        Key: key,
+        ResponseContentDisposition: 'inline',
+        ResponseCacheControl: 'no-store',
+        ...(contentType ? { ResponseContentType: contentType } : {}),
+      }),
+      { expiresIn: 300 },
+    );
+  }
+
+  /** Deletes private files. A file that can't be deleted is logged, and never stops the caller. */
+  async removePrivate(keys: string[]): Promise<void> {
+    for (const Key of keys) {
+      try {
+        await this.internalClient.send(new DeleteObjectCommand({ Bucket: this.privateBucket, Key }));
+      } catch (err) {
+        this.logger.error(`Private file ${Key} not deleted: ${err.message}`);
+      }
+    }
+  }
+
   async getPresignedUploadUrl(contentType: string) {
     const filename = crypto.randomUUID();
     const command = new PutObjectCommand({
@@ -107,6 +173,20 @@ export class MinioService implements OnModuleInit {
     const fileUrl = `${this.configService.get<string>('MINIO_ENDPOINT')}/${this.bucketName}/${filename}`;
 
     return { uploadUrl: url, fileUrl };
+  }
+
+  /** What was really uploaded at one of our own public links; null if it isn't ours or isn't there. */
+  async uploaded(url: string): Promise<{ type: string; bytes: number } | null> {
+    const base = `${this.configService.get<string>('MINIO_ENDPOINT')}/${this.bucketName}/`;
+    const key = url.startsWith(base) ? url.slice(base.length) : '';
+    if (!/^[\w-]+$/.test(key)) return null;
+    try {
+      const it = await this.internalClient.send(new HeadObjectCommand({ Bucket: this.bucketName, Key: key }));
+      return { type: it.ContentType ?? '', bytes: it.ContentLength ?? 0 };
+    } catch (err) {
+      if (err?.$metadata?.httpStatusCode === 404) return null;
+      throw err;
+    }
   }
 
   async getPresignedDownloadUrl(fileName: string): Promise<string> {

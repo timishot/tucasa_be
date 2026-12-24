@@ -1,5 +1,9 @@
 // common/dto/rules-preferences.dto.ts
 import {
+  IsArray,
+  IsIn,
+  IsUrl,
+  MaxLength,
   IsEnum,
   IsOptional,
   IsBoolean,
@@ -17,6 +21,9 @@ import {
   YesNoNegotiable,
   SmokingOption,
 } from '@entities/property/rules-preferences.entity';
+
+/** The documents a landlord can ask for. */
+export const DOCUMENTS = ['proofOfIdentity', 'proofOfOccupation', 'proofOfIncome', 'proofOfEnrollment', 'guarantorForm', 'previousLandlordReference', 'creditCheck', 'backgroundCheck'] as const;
 
 export class CreateRulesPreferencesDto {
   // Tenant Preferences
@@ -122,6 +129,29 @@ export class CreateRulesPreferencesDto {
   @IsOptional()
   @IsString()
   additionalRules?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsEnum(TenantType, { each: true })
+  tenantTypes?: TenantType[];
+
+  @IsOptional()
+  @IsArray()
+  @IsIn(DOCUMENTS as unknown as string[], { each: true })
+  optionalDocuments?: string[];
+
+  @IsOptional()
+  @IsUrl({ require_tld: false })
+  guarantorFormUrl?: string | null;
+
+  @IsOptional()
+  @IsUrl({ require_tld: false })
+  rulesFileUrl?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  rulesFileName?: string | null;
 }
 
 export class UpdateRulesPreferencesDto {
@@ -216,6 +246,29 @@ export class UpdateRulesPreferencesDto {
   @IsOptional()
   @IsString()
   additionalRules?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsEnum(TenantType, { each: true })
+  tenantTypes?: TenantType[];
+
+  @IsOptional()
+  @IsArray()
+  @IsIn(DOCUMENTS as unknown as string[], { each: true })
+  optionalDocuments?: string[];
+
+  @IsOptional()
+  @IsUrl({ require_tld: false })
+  guarantorFormUrl?: string | null;
+
+  @IsOptional()
+  @IsUrl({ require_tld: false })
+  rulesFileUrl?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  rulesFileName?: string | null;
 }
 
 export class RulesPreferencesResponseDto {

@@ -75,6 +75,20 @@ export class Message {
     size: number;
   }[];
 
+  /** A call rather than words: how long it was, or 0 when nobody picked up. */
+  @Column({ type: 'int', nullable: true })
+  callSeconds: number | null;
+
+  /** TuCasa took it down after a report. */
+  @Column({ type: 'timestamptz', nullable: true })
+  removedAt: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  deliveredAt: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  readAt: Date | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

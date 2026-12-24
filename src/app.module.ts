@@ -16,6 +16,7 @@ import { LandlordsModule } from '@/modules/landords/landlords.module';
 import { TenantsModule } from '@/modules/tenants/tenants.module';
 import { ReviewsModule } from '@/modules/reviews/reviews.module';
 import { PropertiesModule } from '@/modules/properties/properties.module';
+import { IdentityCheckModule } from '@/modules/identity-check/identity-check.module';
 import { VerificationModule } from '@/modules/verification/verification.module';
 import minioConfig from '@/config/minio.config';
 import { MinioModule } from '@/modules/minio/minio.module';
@@ -39,7 +40,21 @@ import { TwilioModule } from './modules/twilio/twilio.module';
 import { TwilioService } from './modules/twilio/twilio.service';
 import { PaymentsModule } from '@/modules/payments/payments.module';
 import { FinanceModule } from '@/modules/finance/finance.module';
+import { AgreementsModule } from '@/modules/agreements/agreements.module';
+import { MovingOutModule } from '@/modules/moving-out/moving-out.module';
+import { RenewalsModule } from '@/modules/renewals/renewals.module';
+import { CalendarModule } from '@/modules/calendar/calendar.module';
+import { StaffModule } from '@/modules/staff/staff.module';
+import { DeskModule } from '@/modules/desk/desk.module';
+import { StaffTeamModule } from '@/modules/staff-team/staff-team.module';
+import { StaffMoneyModule } from '@/modules/staff-money/staff-money.module';
+import { ApprovalsModule } from '@/modules/approvals/approvals.module';
+import { SiteVisitsModule } from '@/modules/site-visits/site-visits.module';
+import { RepairsModule } from '@/modules/repairs/repairs.module';
+import { NotificationsModule } from '@/modules/notifications/notifications.module';
 import { MarketplaceModule } from '@/modules/marketplace/marketplace.module';
+import { AccountModule } from '@/modules/account/account.module';
+import { SearchModule } from '@/modules/search/search.module';
 import { ScheduleModule } from '@nestjs/schedule';
 
 
@@ -87,10 +102,25 @@ import { ScheduleModule } from '@nestjs/schedule';
     SpaceOverviewModule,
     PropertiesModule,
     VerificationModule,
+    IdentityCheckModule,
     ManagementModule,
     TwilioModule,
     WishlistModule,
     MarketplaceModule,
+    NotificationsModule,
+    AccountModule,
+    SearchModule,
+    AgreementsModule,
+    MovingOutModule,
+    RenewalsModule,
+    SiteVisitsModule,
+    RepairsModule,
+    CalendarModule,
+    StaffModule,
+    ApprovalsModule,
+    StaffTeamModule,
+    DeskModule,
+    StaffMoneyModule,
     PaymentsModule,
     FinanceModule,
   ],

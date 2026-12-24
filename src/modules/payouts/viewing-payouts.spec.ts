@@ -26,6 +26,8 @@ function make({ viewing = {}, bank = true, transferStatus = 'success' }: any = {
   const payouts: any[] = [];
   const viewingUpdates: any[] = [];
   const em: any = {
+    // Nothing holds this payout back.
+    query: jest.fn(async () => [{ refund: false, bank: false }]),
     findOne: jest.fn(async (entity: any, opts: any) => {
       if (entity === Viewing) return v;
       if (entity === Landlord) return null;
@@ -72,7 +74,7 @@ describe('Viewing fee payouts', () => {
     const { svc, v, paystack } = make();
     const p = await svc.sendViewing('v-1', null);
     expect(paystack.initiateTransfer).toHaveBeenCalledWith(
-      expect.objectContaining({ amountKobo: 450_000, recipientCode: 'RCP_tunde', reason: 'TuCasa viewing fee' }),
+      expect.objectContaining({ amountKobo: 450_000, recipientCode: 'RCP_tunde', reason: 'TuCasa inspection fee' }),
     );
     expect(p.status).toBe(PayoutStatus.SUCCESS);
     expect(p.viewingId).toBe('v-1');

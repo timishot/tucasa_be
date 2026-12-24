@@ -65,8 +65,10 @@ function make({ booking = {}, property = {}, payment = {}, paidAt = new Date() }
     markCreditUsed: jest.fn(),
     onRented: jest.fn(),
   };
+  const news: any = { rented: jest.fn(), paidTooLate: jest.fn() };
+  const agreements: any = { start: async () => null, sendCopies: jest.fn() };
   const svc = new PaymentsService(
-    paymentRepo, {} as any, {} as any, {} as any, paystack, {} as any, ds, {} as any, {} as any, viewings,
+    paymentRepo, {} as any, {} as any, {} as any, paystack, {} as any, ds, {} as any, {} as any, viewings, {} as any, news, {} as any, agreements,
   );
   jest.spyOn(svc as any, 'recordPaymentEvent').mockResolvedValue(undefined);
   jest.spyOn(svc as any, 'writeLedgerEntries').mockResolvedValue(undefined);

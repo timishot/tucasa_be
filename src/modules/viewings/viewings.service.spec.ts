@@ -30,13 +30,15 @@ function make(viewing: any = {}) {
     verify: jest.fn(async () => ({ status: 'success', amountKobo: 200_000, transactionId: '77', paidAt: new Date() })),
     refund: jest.fn(async () => ({ refundId: 'r-1' })),
   };
+  const news: any = { inspectionFeeBack: jest.fn(), newInspectionRequest: jest.fn() };
+  const missed: any = { record: jest.fn(async () => undefined), recordDecided: jest.fn(async () => undefined) };
   const svc = new ViewingsService(
-    viewings, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, paystack, {} as any, {} as any,
+    viewings, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, paystack, {} as any, {} as any, {} as any, news, missed,
   );
   jest.spyOn(svc as any, 'checkFlag').mockResolvedValue(undefined);
   jest.spyOn(svc as any, 'notify').mockResolvedValue(undefined);
   jest.spyOn(svc, 'hostFor').mockResolvedValue({ userId: 'u-1', isAgent: false, email: 'host@example.test', name: null });
-  return { svc, v, paystack };
+  return { svc, v, paystack, missed };
 }
 
 describe('Paying for an inspection', () => {
@@ -88,6 +90,7 @@ describe('When an approved request is cancelled', () => {
     expect(v.status).toBe(ViewingStatus.CANCELLED);
     expect(paystack.refund).toHaveBeenCalledTimes(refunds);
     expect(!!v.refundedAt).toBe(!!refunds);
+    expect(v.cancelledBy).toBe(by === 'tenant' ? 'tenant' : 'host');
   });
 
   it('still cancels when Paystack is down, and leaves the refund for the sweep', async () => {
@@ -101,6 +104,46 @@ describe('When an approved request is cancelled', () => {
     const { svc, v, paystack } = make({ ...booked, status: ViewingStatus.DONE });
     await svc.cancelForBooking('b-1', 'landlord');
     expect(v.status).toBe(ViewingStatus.DONE);
+    expect(paystack.refund).not.toHaveBeenCalled();
+  });
+});
+
+describe("When the landlord didn't come", () => {
+  const ada: any = { id: 't-1' };
+  const ago = (min: number) => new Date(Date.now() - min * 60_000);
+  const booked = { status: ViewingStatus.CONFIRMED, tenantId: 't-1', paidAt: new Date(), paystackTransactionId: '77' };
+
+  it('refunds once and asks the landlord, however often it is sent', async () => {
+    const { svc, v, paystack, missed } = make({ ...booked, startsAt: ago(31) });
+    const sent = await Promise.allSettled([svc.hostDidntCome(ada, 'v-1', 'I waited'), svc.hostDidntCome(ada, 'v-1', 'I waited')]);
+    expect(sent.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(paystack.refund).toHaveBeenCalledTimes(1);
+    expect(missed.record).toHaveBeenCalledTimes(1);
+    expect(v).toMatchObject({ status: ViewingStatus.CANCELLED, cancelReason: "The host didn't come", hostPayout: HostPayout.REFUNDED });
+  });
+
+  it.each([
+    ['less than 30 minutes in', { startsAt: ago(29) }],
+    ['after checking in', { startsAt: ago(60), status: ViewingStatus.DONE }],
+    ["on someone else's visit", { startsAt: ago(60), tenantId: 't-2' }],
+  ])('says no %s', async (_, more) => {
+    const { svc, paystack, missed } = make({ ...booked, ...more });
+    await expect(svc.hostDidntCome(ada, 'v-1')).rejects.toThrow();
+    expect(paystack.refund).not.toHaveBeenCalled();
+    expect(missed.record).not.toHaveBeenCalled();
+  });
+
+  it('leaves the refund for later when Paystack is down', async () => {
+    const { svc, v, paystack, missed } = make({ ...booked, startsAt: ago(60), confirmedAt: ago(600) });
+    paystack.refund.mockRejectedValueOnce(new Error('busy'));
+    await svc.hostDidntCome(ada, 'v-1');
+    expect(missed.record).toHaveBeenCalledTimes(1);
+    expect(v).toMatchObject({ status: ViewingStatus.CANCELLED, paidAt: null, refundedAt: null, paystackTransactionId: '77' });
+  });
+
+  it("doesn't refund a fee that already came off a service fee", async () => {
+    const { svc, paystack } = make({ ...booked, startsAt: ago(60), creditUsedByPaymentId: 'pay-1' });
+    await svc.hostDidntCome(ada, 'v-1');
     expect(paystack.refund).not.toHaveBeenCalled();
   });
 });

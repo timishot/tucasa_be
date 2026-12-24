@@ -1,15 +1,18 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { Users } from '@database/entities';
-import { Booking } from '@entities/booking/booking.entity';
-import { Property } from '@entities/property/property.entity';
-import { Landlord } from '@entities/landlord/landlord.entity';
-import { Payment } from '@entities/payments';
-import { Review } from './review.entity';
+import { Review } from '@entities/review/review.entity';
+import { ReviewReport } from '@entities/review/review-report.entity';
+import { MailModule } from '@/modules/mail/mail.module';
+import { NotificationsModule } from '@/modules/notifications/notifications.module';
+import { ReviewRemindersService } from './review-reminders.service';
+import { ReviewReportsService } from './review-reports.service';
 import { ReviewsController } from './reviews.controller';
+import { ReviewsService } from './reviews.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Review, Booking, Property, Landlord, Payment, Users])],
+  imports: [TypeOrmModule.forFeature([Review, ReviewReport]), MailModule, NotificationsModule],
   controllers: [ReviewsController],
+  providers: [ReviewsService, ReviewReportsService, ReviewRemindersService],
+  exports: [ReviewsService],
 })
 export class ReviewsModule {}

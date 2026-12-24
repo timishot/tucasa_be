@@ -24,7 +24,7 @@ function make({ agent = true, paid = false } = {}) {
   };
   const bookings = { exists: jest.fn(async () => paid) };
   const agents = { agentLookingAfter: jest.fn(async () => (agent ? { userId: TUNDE, name: 'Tunde Bakare' } : null)) };
-  const svc = new ConversationService(conversations as any, properties as any, bookings as any, agents as any);
+  const svc = new ConversationService(conversations as any, properties as any, bookings as any, { findOneBy: async () => null, upsert: async () => undefined } as any, agents as any, { missing: async () => ({ missing: [] }) } as any, { livesIn: async () => false } as any);
   return { svc, saved };
 }
 

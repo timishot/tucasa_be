@@ -32,6 +32,16 @@ export class BookingExpiryService {
     }
   }
 
+  /** Warns tenants while there's still time to pay. */
+  @Cron(CronExpression.EVERY_HOUR, { name: 'payment-window-reminder' })
+  async handlePaymentWindowReminder(): Promise<void> {
+    try {
+      await this.bookingsService.remindBeforePaymentEnds();
+    } catch (err) {
+      this.logger.error(`Payment reminders failed: ${err.message}`, err.stack);
+    }
+  }
+
   /**
    * Cron 2: Expire COMPLETED bookings whose lease has ended.
    * Runs daily at midnight Lagos time.

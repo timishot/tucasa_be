@@ -19,6 +19,7 @@ import {
   RefundStatus,
 } from '@entities/payments';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
+import { statusOnceEmpty } from '@/modules/viewings/taken-down';
 import { Property, PropertyStatus } from '@entities/property/property.entity';
 import { nairaFromKobo, personName } from '@/common/utils/format';
 import { MailService } from '@/modules/mail/mail.service';
@@ -26,6 +27,7 @@ import { PaymentsService, ReversedAgentShare } from '@/modules/payments/payments
 import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
 import { RefundsService } from './refunds.service';
+import { CautionService } from './caution.service';
 import { canStillCancel, cancelUntil, cancellationAmounts } from './cancellation-rules';
 
 /** Where the tenant's money is: with Paystack, back with them, or waiting for a person at TuCasa. */
@@ -50,6 +52,7 @@ export class CancellationsService {
   constructor(
     private readonly ds: DataSource,
     private readonly refunds: RefundsService,
+    private readonly caution: CautionService,
     private readonly payments: PaymentsService,
     private readonly payouts: PayoutsService,
     private readonly viewings: ViewingsService,
@@ -75,7 +78,10 @@ export class CancellationsService {
 
     if (payment.status === PaymentStatus.SUCCESS) {
       return {
-        canCancel: booking.status === BookingStatus.COMPLETED && canStillCancel(payment.paidAt),
+        canCancel:
+          booking.status === BookingStatus.COMPLETED &&
+          canStillCancel(payment.paidAt) &&
+          !(await this.ds.getRepository(Refund).exists({ where: { paymentId: payment.id, forCaution: true } })),
         cancelUntil: cancelUntil(payment.paidAt),
         ...cancellationAmounts(Number(payment.amountKobo), await this.serviceFee(payment.id)),
         refund: null,
@@ -84,7 +90,7 @@ export class CancellationsService {
 
     const refund = await this.ds
       .getRepository(Refund)
-      .findOne({ where: { paymentId: payment.id }, order: { createdAt: 'DESC' } });
+      .findOne({ where: { paymentId: payment.id, forCaution: false }, order: { createdAt: 'DESC' } });
     const state: RefundState =
       refund?.status === RefundStatus.SUCCESS
         ? 'sent'
@@ -145,6 +151,8 @@ export class CancellationsService {
     if (!payment?.paystackReference) {
       throw new BadRequestException("We can't refund this payment online. Contact TuCasa and we'll do it with you.");
     }
+    if (await em.exists(Refund, { where: { paymentId: payment.id, forCaution: true } }))
+      throw new ConflictException('Part of this payment has already gone back to you. Contact TuCasa to cancel.');
     if (!canStillCancel(payment.paidAt)) {
       throw new BadRequestException(
         "It's been more than 48 hours since you paid, so this booking can't be cancelled online.",
@@ -184,6 +192,7 @@ export class CancellationsService {
       cancelledAt: new Date(),
       cancellationReason: REASON,
     });
+    await this.payments.reopenRenewalIn(em, bookingId);
     const stillLet = await em.exists(Booking, {
       where: { propertyId: booking.propertyId, id: Not(bookingId), status: BookingStatus.COMPLETED },
     });
@@ -191,7 +200,7 @@ export class CancellationsService {
       await em.update(
         Property,
         { id: booking.propertyId, status: PropertyStatus.RENTED },
-        { status: PropertyStatus.PUBLISHED },
+        { status: await statusOnceEmpty(em, booking.propertyId) },
       );
     }
     return { refund, payment, agentShares };
@@ -211,7 +220,9 @@ export class CancellationsService {
       },
     });
     for (const r of stuck) {
-      await this.refunds.needsAttention(r, "We don't know if this refund was sent. Check Paystack before sending it again.");
+      const reason = "We don't know if this refund was sent. Check Paystack before sending it again.";
+      if (r.forCaution) await this.caution.failed(r.id, reason);
+      else await this.refunds.needsAttention(r, reason);
     }
   }
 

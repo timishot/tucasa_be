@@ -1,3 +1,4 @@
+import { AnyStaff, StaffCan } from '@/modules/staff/staff-can';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { PayoutDetailsDto } from '@/common/dto/agent.dto';
 import {
@@ -10,6 +11,7 @@ import {
   Query,
   HttpCode,
   HttpStatus,
+  Logger,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { Roles } from '@thallesp/nestjs-better-auth';
@@ -24,6 +26,8 @@ import { PaymentEventSource } from '@entities/payments';
 @ApiTags('Payments')
 @Controller('payments')
 export class PaymentsController {
+  private readonly logger = new Logger(PaymentsController.name);
+
   constructor(
     private readonly paymentsService: PaymentsService,
     private readonly paystack: PaystackService,
@@ -51,15 +55,18 @@ export class PaymentsController {
   }
 
   @Get('banks')
+  @AnyStaff()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN, ROLE.TENANT])
   @ApiOperation({ summary: 'Banks TuCasa can send money to' })
   async banks() {
     return this.paystack.listBanks().catch((err) => {
-      throw new BadRequestException(`Couldn't load the list of banks: ${err.message}`);
+      this.logger.warn(`Couldn't load the list of banks: ${err.message}`);
+      throw new BadRequestException("We couldn't load the list of banks. Try again in a moment.");
     });
   }
 
   @Get('resolve-account')
+  @StaffCan(['money', 'home_checks', 'support', 'settings'])
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @ApiOperation({ summary: 'The name on a bank account, checked with the bank' })
   async resolveAccount(@Query('accountNumber') accountNumber: string, @Query('bankCode') bankCode: string) {

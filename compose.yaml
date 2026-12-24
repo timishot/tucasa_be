@@ -227,6 +227,8 @@ services:
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
       MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME}
+      # IDs. Created on start if missing; must never be made public.
+      MINIO_PRIVATE_BUCKET_NAME: ${MINIO_PRIVATE_BUCKET_NAME:-}
       MINIO_REGION: ${MINIO_REGION}
     ports:
       - "3001:3001"

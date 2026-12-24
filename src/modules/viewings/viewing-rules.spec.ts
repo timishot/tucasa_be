@@ -1,4 +1,5 @@
 import {
+  awayDays,
   canBook,
   checkinWindow,
   newCheckinCode,
@@ -18,6 +19,21 @@ describe('viewing rules', () => {
     expect(splitFee(500_000)).toEqual({ hostKobo: 450_000, tucasaKobo: 50_000 });
     expect(splitFee(300_000)).toEqual({ hostKobo: 270_000, tucasaKobo: 30_000 });
     expect(splitFee(0)).toEqual({ hostKobo: 0, tucasaKobo: 0 });
+  });
+
+  it('lists the days a host is away, only where they usually have times and before the approval ends', () => {
+    const hours = { from: '09:00', to: '17:00' };
+    const schedule = {
+      weeklyHours: [1, 2, 3].map((day) => ({ day, ...hours })),
+      // Fri 11 (gone), Mon 14, Sat 19 (never has times), Wed 23 Dec (after the approval)
+      blockedDates: ['2026-12-23', '2026-12-14', '2026-12-19', '2026-12-11'],
+      daysAhead: 14,
+      noticeHours: 12,
+      perSlot: 1,
+    } as Parameters<typeof awayDays>[0];
+    const now = lagos('2026-12-13T10:00:00');
+    expect(awayDays(schedule, now, lagos('2026-12-20T10:00:00'))).toEqual(['2026-12-14']);
+    expect(awayDays(schedule, now, null)).toEqual(['2026-12-14', '2026-12-23']);
   });
 
   it('only allows the four fee choices', () => {

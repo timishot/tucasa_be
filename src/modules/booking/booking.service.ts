@@ -512,20 +512,31 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, LessThanOrEqual, Not } from 'typeorm';
+import { Between, EntityManager, FindOptionsWhere, Repository, In, LessThanOrEqual, Not } from 'typeorm';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
+import { PaymentStatus } from '@entities/payments/payment.entity';
 import { Property, PropertyStatus } from '@entities/property/property.entity';
 import { Users } from '@database/entities';
 import {
   CreateBookingDto,
   UpdateBookingStatusDto,
 } from '@/common/dto/booking.dto';
+import { AgreementsService } from '@/modules/agreements/agreements.service';
+import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
+import { personName } from '@/common/utils/format';
+import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { PagedResponseDto } from '@/common/dto/paged.response.dto';
+import { Repair, RepairStatus } from '@entities/repair/repair.entity';
+import { CalendarService } from '@/modules/calendar/calendar.service';
+import { dayOf, stayMonths, stayOf, todayInLagos } from './tenancy';
+import { statusOnceEmpty } from '@/modules/viewings/taken-down';
 import {
   PAYMENT_WINDOW_DAYS,
   PAYMENT_WINDOW_MS,
+  newBookingReference,
   statusChangeProblem,
 } from './booking-rules';
+import { feePctFor } from '@/modules/pricing/fee-rules';
 
 @Injectable()
 export class BookingsService {
@@ -538,49 +549,32 @@ export class BookingsService {
     private readonly propertyRepo: Repository<Property>,
     @InjectRepository(Users)
     private readonly userRepo: Repository<Users>,
+    private readonly identity: IdentityCheckService,
+    private readonly news: TenantNewsService,
+    private readonly agreements: AgreementsService,
+    private readonly calendar: CalendarService,
   ) {}
 
-  private generateBookingReference(): string {
-    const prefix = 'TUC';
-    const timestamp = Date.now().toString(36).toUpperCase();
-    const random = Math.random().toString(36).substring(2, 8).toUpperCase();
-    return `${prefix}-${timestamp}-${random}`;
+  /**
+   * A tenant's open request for a home, or their stay while they live there.
+   * Once a stay is over the home is back on TuCasa, and they can ask again.
+   */
+  private openRequest(userId: string, propertyId: string): FindOptionsWhere<Booking>[] {
+    return [
+      { userId, propertyId, status: In([BookingStatus.PENDING, BookingStatus.CONFIRMED]) },
+      { userId, propertyId, status: BookingStatus.COMPLETED, property: { status: Not(PropertyStatus.PUBLISHED) } },
+    ];
   }
 
-  async hasActiveBooking(userId: string, propertyId: string): Promise<boolean> {
-    const existingBooking = await this.bookingRepo.findOne({
-      where: {
-        userId,
-        propertyId,
-        status: In([
-          BookingStatus.PENDING,
-          BookingStatus.CONFIRMED,
-          BookingStatus.COMPLETED,
-        ]),
-      },
-    });
-
-    return !!existingBooking;
+  hasActiveBooking(userId: string, propertyId: string): Promise<boolean> {
+    return this.bookingRepo.exists({ where: this.openRequest(userId, propertyId) });
   }
 
-  async getUserActiveBooking(
-    userId: string,
-    propertyId: string,
-  ): Promise<Booking | null> {
+  getUserActiveBooking(userId: string, propertyId: string): Promise<Booking | null> {
     return this.bookingRepo.findOne({
-      where: {
-        userId,
-        propertyId,
-        status: In([
-          BookingStatus.PENDING,
-          BookingStatus.CONFIRMED,
-          BookingStatus.COMPLETED,
-        ]),
-      },
+      where: this.openRequest(userId, propertyId),
       relations: ['property', 'property.media', 'payments'],
-      order: {
-        payments: { createdAt: 'DESC' } as any,
-      },
+      order: { payments: { createdAt: 'DESC' } },
     });
   }
 
@@ -589,18 +583,19 @@ export class BookingsService {
     if (!user) {
       throw new NotFoundException(`User with ID ${userId} not found`);
     }
+    await this.identity.assertReady(userId, 'ask to book');
 
     const property = await this.propertyRepo.findOne({
       where: { id: dto.propertyId },
-      relations: ['spaceOverview'],
+      relations: ['spaceOverview', 'landlord', 'landlord.user'],
     });
     if (!property) {
       throw new NotFoundException(
         `Property with ID ${dto.propertyId} not found`,
       );
     }
-    if (property.status !== 'published') {
-      throw new BadRequestException('Property is not available for booking');
+    if (property.status !== 'published' || property.landlord?.user?.banned) {
+      throw new BadRequestException({ code: 'HOME_TAKEN', message: 'This home is no longer available, so your request was not sent.' });
     }
 
     const hasExistingBooking = await this.hasActiveBooking(
@@ -608,9 +603,7 @@ export class BookingsService {
       dto.propertyId,
     );
     if (hasExistingBooking) {
-      throw new ConflictException(
-        'You already have an active booking for this property.',
-      );
+      throw new ConflictException({ code: 'ALREADY_ASKED', message: "You've already asked to book this home." });
     }
 
     const moveInDate = new Date(dto.moveInDate);
@@ -618,6 +611,15 @@ export class BookingsService {
     today.setHours(0, 0, 0, 0);
     if (moveInDate < today) {
       throw new BadRequestException('Move-in date cannot be in the past');
+    }
+
+    const { earliest, noticeDays, blocked } = await this.calendar.moveInLimits(property.id);
+    const day = dayOf(moveInDate);
+    if (day < earliest) {
+      throw new BadRequestException({ code: 'MOVE_IN_TOO_SOON', message: `This landlord needs ${noticeDays} days' notice before you move in. Pick a later day.` });
+    }
+    if (blocked.includes(day)) {
+      throw new BadRequestException({ code: 'MOVE_IN_BLOCKED', message: "You can't move in on that day. Pick another one." });
     }
 
     const maxGuests = property.spaceOverview?.suitableFor
@@ -630,9 +632,10 @@ export class BookingsService {
     }
 
     const booking = this.bookingRepo.create({
-      bookingReference: this.generateBookingReference(),
+      bookingReference: newBookingReference(),
       userId,
       propertyId: dto.propertyId,
+      serviceFeePct: await feePctFor(this.bookingRepo.manager, dto.propertyId),
       moveInDate: dto.moveInDate,
       numberOfPeople: dto.numberOfPeople,
       specialRequests: dto.specialRequests,
@@ -645,6 +648,16 @@ export class BookingsService {
     });
 
     return this.bookingRepo.save(booking);
+  }
+
+  /** Whoever paid for the home most recently, for the landlord to see why another request closed. */
+  async whoPaidFor(propertyId: string): Promise<{ name: string | null; at: Date | null } | null> {
+    const b = await this.bookingRepo.findOne({
+      where: { propertyId, payments: { status: PaymentStatus.SUCCESS } },
+      relations: ['user', 'payments'],
+      order: { payments: { paidAt: 'DESC' } },
+    });
+    return b && { name: personName(b.user), at: b.payments[0]?.paidAt ?? null };
   }
 
   async findById(id: string): Promise<Booking> {
@@ -752,6 +765,7 @@ export class BookingsService {
     if (problem) throw new BadRequestException(problem);
 
     const changes: Partial<Booking> = { status: dto.status };
+    let agreement: Awaited<ReturnType<AgreementsService['prepare']>> | null = null;
 
     if (dto.status === BookingStatus.CONFIRMED) {
       const property = await this.propertyRepo.findOne({
@@ -763,6 +777,7 @@ export class BookingsService {
         );
       }
 
+      agreement = await this.agreements.prepare(booking, adminId);
       changes.confirmedAt = new Date();
       changes.confirmedBy = adminId;
       changes.paymentWindowExpiresAt = new Date(Date.now() + PAYMENT_WINDOW_MS);
@@ -773,27 +788,50 @@ export class BookingsService {
       changes.cancellationReason = dto.cancellationReason || null;
     }
 
-    return this.applyChange(booking, changes);
+    // The note a landlord or agent leaves for the tenant with a no.
+    if (dto.status === BookingStatus.REJECTED) {
+      changes.cancellationReason = dto.cancellationReason?.trim() || null;
+    }
+
+    const updated = await this.applyChange(booking, changes, agreement ? (em) => this.agreements.save(em, agreement) : undefined);
+    void this.news.requestAnswered(id, adminId);
+    return updated;
+  }
+
+  /**
+   * Says yes at once when the landlord's calendar settings ask for it. If
+   * something stops it (no agreement yet, say), the request waits as usual.
+   */
+  async acceptByItself(booking: Booking): Promise<Booking> {
+    const property = await this.propertyRepo.findOne({ where: { id: booking.propertyId }, relations: ['landlord'] });
+    if (!property?.landlord?.acceptsByItself) return booking;
+    try {
+      return await this.updateStatus(booking.id, { status: BookingStatus.CONFIRMED }, property.landlord.userId);
+    } catch (err) {
+      this.logger.warn(`acceptByItself ${booking.id}: ${(err as Error).message}`);
+      return booking;
+    }
   }
 
   /**
    * Saves a status change only if nothing else changed the request since it
    * was read, so a cancellation can't overwrite a payment landing at the same
-   * moment (or the other way round).
+   * moment (or the other way round). `also` is saved with it, or not at all.
    */
   private async applyChange(
     booking: Booking,
     changes: Partial<Booking>,
+    also?: (em: EntityManager) => Promise<void>,
   ): Promise<Booking> {
-    const { affected } = await this.bookingRepo.update(
-      { id: booking.id, status: booking.status },
-      changes as any,
-    );
-    if (!affected) {
-      throw new ConflictException(
-        'This request has just changed. Refresh the page and try again.',
-      );
-    }
+    await this.bookingRepo.manager.transaction(async (em) => {
+      const { affected } = await em.update(Booking, { id: booking.id, status: booking.status }, changes as any);
+      if (!affected) {
+        throw new ConflictException(
+          'This request has just changed. Refresh the page and try again.',
+        );
+      }
+      await also?.(em);
+    });
     return Object.assign(booking, changes);
   }
 
@@ -812,7 +850,7 @@ export class BookingsService {
     if (!booking.confirmedBy || booking.confirmedBy === userId) {
       throw new BadRequestException("Only your agent's yes can be undone");
     }
-    return this.applyChange(booking, {
+    const updated = await this.applyChange(booking, {
       status: BookingStatus.CANCELLED,
       cancelledAt: new Date(),
       // What the tenant sees; the reason and note are for the agent and admin.
@@ -823,6 +861,8 @@ export class BookingsService {
       undoNote: note?.trim() || null,
       paymentWindowExpiresAt: null,
     });
+    void this.news.requestAnswered(booking.id, userId);
+    return updated;
   }
 
   async cancelBooking(
@@ -950,7 +990,6 @@ export class BookingsService {
           where: { propertyId: property.id },
           relations: ['user', 'payments'],
           order: { createdAt: 'DESC' },
-          take: 5,
         });
 
         return {
@@ -963,7 +1002,13 @@ export class BookingsService {
             moveInDate: booking.moveInDate,
             numberOfPeople: booking.numberOfPeople,
             createdAt: booking.createdAt,
-            payments: booking.payments,
+            confirmedAt: booking.confirmedAt,
+            approvedUntil: booking.paymentWindowExpiresAt,
+            renewedFromId: booking.renewedFromId ?? null,
+            agreedRent: booking.agreedRent ?? null,
+            /** Only once it really went through: a refund takes it away again. */
+            paidAt:
+              booking.payments?.find((p) => p.status === PaymentStatus.SUCCESS && (!p.renewalId || !!booking.renewedFromId))?.paidAt ?? null,
             user: booking.user
               ? {
                   id: booking.user.id,
@@ -971,12 +1016,17 @@ export class BookingsService {
                   lastName: booking.user.lastName,
                   email: booking.user.email,
                   phoneNumber: booking.user.phoneNumber,
+                  idChecked: false,
                 }
               : null,
           })),
         };
       }),
     );
+
+    const tenants = enhancedProperties.flatMap((p) => p.recentBookings.flatMap((b) => (b.user ? [b.user] : [])));
+    const checked = await this.identity.checkedAmong(tenants.map((t) => t.id));
+    for (const t of tenants) t.idChecked = checked.has(t.id);
 
     return PagedResponseDto.of(enhancedProperties, total, page, limit);
   }
@@ -990,20 +1040,38 @@ export class BookingsService {
    */
   async expireOverduePaymentWindows(): Promise<number> {
     // One conditional update, so a request paid at this moment is left alone.
-    const { affected } = await this.bookingRepo.update(
-      {
-        status: BookingStatus.CONFIRMED,
-        paymentWindowExpiresAt: LessThanOrEqual(new Date()),
-      },
-      {
+    const { raw } = await this.bookingRepo
+      .createQueryBuilder()
+      .update()
+      .set({
         status: BookingStatus.EXPIRED,
         cancellationReason: `Not paid within ${PAYMENT_WINDOW_DAYS} days, so the approval ended. You can ask again if the home is still free.`,
-      },
-    );
-    if (affected) {
-      this.logger.log(`Expired ${affected} booking(s) — payment window passed`);
+      })
+      .where({
+        status: BookingStatus.CONFIRMED,
+        paymentWindowExpiresAt: LessThanOrEqual(new Date()),
+      })
+      .returning('id')
+      .execute();
+    const ids = (raw as { id: string }[]).map((r) => r.id);
+    if (ids.length) {
+      this.logger.log(`Expired ${ids.length} booking(s) — payment window passed`);
+      await this.news.timeToPayEnded(ids);
     }
-    return affected ?? 0;
+    return ids.length;
+  }
+
+  /** Tells tenants with less than a day left to pay. Each is only told once. */
+  async remindBeforePaymentEnds(): Promise<void> {
+    const now = Date.now();
+    const ending = await this.bookingRepo.find({
+      where: {
+        status: BookingStatus.CONFIRMED,
+        paymentWindowExpiresAt: Between(new Date(now), new Date(now + 24 * 60 * 60 * 1000)),
+      },
+      select: { id: true },
+    });
+    await this.news.timeToPayEnding(ending.map((b) => b.id));
   }
 
   /**
@@ -1018,21 +1086,11 @@ export class BookingsService {
       relations: ['property'],
     });
 
-    const expired: Booking[] = [];
-
-    for (const booking of completedBookings) {
-      if (!booking.moveInDate) continue;
-
-      const leaseMonths = Number(booking.property?.period) || 12;
-      const moveIn = new Date(booking.moveInDate);
-      const leaseEnd = new Date(moveIn);
-      leaseEnd.setMonth(leaseEnd.getMonth() + leaseMonths);
-
-      if (leaseEnd <= now) {
-        booking.status = BookingStatus.EXPIRED;
-        booking.cancellationReason = `Lease ended after ${leaseMonths} month(s).`;
-        expired.push(booking);
-      }
+    const today = todayInLagos(now);
+    const expired = completedBookings.filter((b) => b.moveInDate && stayOf(b).to < today);
+    for (const booking of expired) {
+      booking.status = BookingStatus.EXPIRED;
+      booking.cancellationReason = `Lease ended after ${stayMonths(booking.property)} month(s).`;
     }
 
     if (expired.length === 0) {
@@ -1040,26 +1098,38 @@ export class BookingsService {
       return 0;
     }
 
-    await this.bookingRepo.save(expired);
+    await this.endStays(expired);
     this.logger.log(`Expired ${expired.length} lease(s)`);
+    return expired.length;
+  }
 
-    // Reopen properties with no remaining active bookings
-    const propertyIds = [...new Set(expired.map((b) => b.propertyId))];
-    for (const propertyId of propertyIds) {
-      const activeCount = await this.bookingRepo.count({
-        where: {
-          propertyId,
-          status: In([BookingStatus.COMPLETED, BookingStatus.CONFIRMED]),
-        },
+  /** They left before the year was over, and the home can be let again. */
+  async endStay(booking: Booking, why: string): Promise<void> {
+    if (booking.status !== BookingStatus.COMPLETED) return;
+    booking.status = BookingStatus.EXPIRED;
+    booking.cancellationReason = why;
+    await this.endStays([booking]);
+  }
+
+  /** Saves stays that are over, and puts each home nobody else has back on TuCasa. */
+  private async endStays(ended: Booking[]) {
+    await this.bookingRepo.manager.transaction(async (em) => {
+      for (const b of ended) {
+        await em.update(Booking, b.id, { status: b.status, cancellationReason: b.cancellationReason });
+        // They renewed: repairs still open carry on in the new year.
+        const next = await em.findOne(Booking, { where: { renewedFromId: b.id, status: BookingStatus.COMPLETED }, select: { id: true } });
+        if (next) await em.update(Repair, { bookingId: b.id, status: Not(RepairStatus.CLOSED) }, { bookingId: next.id });
+      }
+    });
+
+    for (const propertyId of new Set(ended.map((b) => b.propertyId))) {
+      const taken = await this.bookingRepo.count({
+        where: { propertyId, status: In([BookingStatus.COMPLETED, BookingStatus.CONFIRMED]) },
       });
-      if (activeCount === 0) {
-        await this.propertyRepo.update(propertyId, {
-          status: PropertyStatus.PUBLISHED,
-        });
+      if (!taken) {
+        await this.propertyRepo.update(propertyId, { status: await statusOnceEmpty(this.propertyRepo.manager, propertyId), publishedAt: new Date() });
         this.logger.log(`Property ${propertyId} reopened for booking`);
       }
     }
-
-    return expired.length;
   }
 }

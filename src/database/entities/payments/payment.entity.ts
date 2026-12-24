@@ -53,6 +53,10 @@ export class Payment {
   @JoinColumn({ name: 'bookingId' })
   booking: Booking;
 
+  /** Pays for another year. It stays on the ending year's booking until it goes through, then moves to the new one. */
+  @Column({ type: 'uuid', nullable: true })
+  renewalId: string | null;
+
   @Column({ type: 'uuid' })
   tenantId: string;
 

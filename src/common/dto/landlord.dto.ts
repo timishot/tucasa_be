@@ -6,14 +6,50 @@ import {
   IsUUID,
   IsDate,
   IsNotEmpty,
+  ArrayMaxSize,
+  IsArray,
+  IsDefined,
+  IsIn,
+  Length,
+  Matches,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { CAC_NUMBER, cacNumber } from '@/common/utils/cac';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  BUSINESS_ROLES,
+  type BusinessRole,
+  HOMES_RANGES,
   LandlordStatus,
   LandlordType,
 } from '@entities/landlord/landlord.entity';
 import { UserResponseDto } from './user.dto';
 import { ManagementResponseDto } from '@/common/dto/management.dto';
+
+const Trim = () => Transform(({ value }) => (typeof value === 'string' ? value.trim() : value));
+
+/** An agency's details, as on its CAC certificate. */
+export class BusinessDto {
+  @Trim()
+  @IsString()
+  @Length(2, 120, { message: 'Enter the name on your CAC certificate.' })
+  businessName: string;
+
+  /** Kept as "RC 1234567". */
+  @Transform(({ value }) => (typeof value === 'string' ? cacNumber(value) ?? value : value))
+  @Matches(CAC_NUMBER, { message: 'Enter your RC or BN number, like RC 1234567.' })
+  cacNumber: string;
+
+  @IsIn(BUSINESS_ROLES, { message: 'Choose your role.' })
+  businessRole: BusinessRole;
+
+  @Trim()
+  @IsString()
+  @Length(5, 200, { message: 'Enter the street, town and state.' })
+  officeAddress: string;
+}
 
 export class CreateLandlordDto {
   @ApiProperty({
@@ -29,20 +65,20 @@ export class CreateLandlordDto {
   @IsEnum(LandlordType)
   type?: LandlordType;
 
-  @ApiPropertyOptional({ example: '0' })
-  @IsOptional()
-  @IsString()
-  totalProperties?: string;
+  @ValidateIf((d: CreateLandlordDto) => d.type === LandlordType.AGENCY)
+  @ValidateNested()
+  @Type(() => BusinessDto)
+  @IsDefined({ message: 'Add your business details.' })
+  business?: BusinessDto;
 
-  @ApiPropertyOptional({ example: 'Nigeria' })
-  @IsOptional()
-  @IsString()
-  country?: string;
+  @IsIn(HOMES_RANGES, { message: 'Choose how many homes.' })
+  homesRange: string;
 
-  @ApiPropertyOptional({ example: '+2348012345678' })
-  @IsOptional()
-  @IsString()
-  phoneNumber?: string;
+  /** Open areas, by id. */
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  areas: string[];
 }
 
 export class UpdateLandlordDto {

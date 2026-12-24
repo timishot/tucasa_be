@@ -2,7 +2,6 @@
 import {
   Injectable,
   NotFoundException,
-  ForbiddenException,
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -10,12 +9,14 @@ import { Repository, Like } from 'typeorm';
 import { Users, Role } from '@/database/entities';
 import { PagedResponseDto } from '@/common/dto/paged.response.dto';
 import { UpdateUserDto } from '@/common/dto/user.dto';
+import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 
 @Injectable()
 export class UsersService {
   constructor(
     @InjectRepository(Users)
     private readonly userRepo: Repository<Users>,
+    private readonly identity: IdentityCheckService,
   ) {}
 
   /**
@@ -92,31 +93,17 @@ export class UsersService {
     }
 
     // Apply updates
+    if (
+      admin?.role !== Role.ADMIN &&
+      ['firstName', 'lastName', 'dateOfBirth'].some((k) => k in filteredDto) &&
+      (await this.identity.nameIsLocked(id))
+    )
+      throw new ConflictException('Your name and date of birth match your ID, so they can only be changed by TuCasa Help.');
+
     Object.assign(user, filteredDto);
 
     const updatedUser = await this.userRepo.save(user);
     return this.sanitizeUser(updatedUser);
-  }
-
-  /**
-   * Delete user
-   */
-  async delete(id: string) {
-    const user = await this.findById(id);
-
-    // Prevent deletion of the last admin
-    if (user.role === Role.ADMIN) {
-      const adminCount = await this.userRepo.count({
-        where: { role: Role.ADMIN },
-      });
-
-      if (adminCount === 1) {
-        throw new ForbiddenException('Cannot delete the last admin user');
-      }
-    }
-
-    await this.userRepo.remove(user);
-    return { message: `User with ID ${id} deleted successfully` };
   }
 
   /**
@@ -139,7 +126,8 @@ export class UsersService {
     }
 
     // Regular users can only update certain fields
-    return ['firstName', 'lastName', 'phoneNumber', 'dateOfBirth', 'image'];
+    // The phone number changes only with a code sent to it (better-auth's phone check).
+    return ['firstName', 'lastName', 'dateOfBirth', 'image'];
   }
 
   /**

@@ -293,6 +293,7 @@ import { Server, Socket } from 'socket.io';
 import { Logger } from '@nestjs/common';
 import { AuthService } from '@thallesp/nestjs-better-auth';
 import { fromNodeHeaders } from 'better-auth/node';
+import { ChatViewers } from './chat-viewers';
 import { MessageService } from './message.service';
 import { ConversationService } from './conversation.service';
 import { corsOrigin } from '@/config/origins.config';
@@ -322,7 +323,24 @@ export class ChatGateway
     private messageService: MessageService,
     private conversationService: ConversationService,
     private authService: AuthService,
+    private viewers: ChatViewers,
   ) {}
+
+  /** Tells both people in a chat, and the landlord reading it along, who has it open. */
+  private async sayWhoIsViewing(conversationId: string) {
+    try {
+      const c = await this.conversationService.findById(conversationId);
+      const reader = await this.conversationService.readerOf(c);
+      const rooms = [c.participantOneId, c.participantTwoId, reader?.id].filter(Boolean).map((id) => `user:${id}`);
+      this.server.to(rooms).emit('chat_viewers', { conversationId, userIds: this.viewers.of(conversationId) });
+    } catch (err) {
+      this.logger.warn(`Could not say who is viewing ${conversationId}: ${err.message}`);
+    }
+  }
+
+  private viewing(client: Socket, conversationId: string | null) {
+    for (const id of this.viewers.set(client.id, client.data.userId, conversationId)) void this.sayWhoIsViewing(id);
+  }
 
   /** The authenticated user id, set in handleConnection from the session. */
   private userIdOf(client: Socket): string | undefined {
@@ -374,10 +392,15 @@ export class ChatGateway
       socketId: client.id,
       message: 'Connected to chat server',
     });
+
+    // What was sent while they were away has reached them now.
+    const at = new Date();
+    for (const m of await this.messageService.arrived(userId)) this.server.to(`user:${m.senderId}`).emit('messages_delivered', { conversationId: m.conversationId, at });
   }
 
   handleDisconnect(client: Socket) {
     this.logger.log(`🔌 Client disconnected: ${client.id}`);
+    this.viewing(client, null);
 
     for (const [userId, sockets] of this.userSockets.entries()) {
       const index = sockets.indexOf(client.id);
@@ -429,6 +452,16 @@ export class ChatGateway
         userId,
       );
 
+      // Marketplace chats are between buyers and sellers, who don't need an ID check.
+      if (!conversation.itemId) {
+        try {
+          await this.conversationService.assertMayWrite(userId, conversation.propertyId);
+        } catch (err) {
+          client.emit('error', { message: err.message, code: 'CHECKS_NEEDED' });
+          return { success: false, error: err.message };
+        }
+      }
+
       // A landlord–tenant chat on an agent-run home pauses until the tenant pays.
       const agent = await this.conversationService.agentAnswersInstead(
         conversation.propertyId,
@@ -456,6 +489,8 @@ export class ChatGateway
           : conversation.participantOneId;
 
       this.logger.log(`📤 Message receiver: ${receiverId}`);
+
+      if (this.userSockets.has(receiverId)) await this.messageService.markDelivered(message);
 
       await this.conversationService.updateLastMessage(
         data.conversationId,
@@ -513,6 +548,7 @@ export class ChatGateway
         messageId: data.messageId,
         conversationId: message.conversationId,
         userId,
+        at: new Date(),
       };
       this.server.to(`user:${message.senderId}`).emit('message_read', payload);
       this.server
@@ -648,11 +684,13 @@ export class ChatGateway
 
       if (!userId) return { success: false, error: 'User not authenticated' };
 
-      // Get conversation to find other participant (must be a participant)
-      const conversation = await this.conversationService.findForParticipant(
-        data.conversationId,
-        userId,
-      );
+      const { conversation, readOnly } = await this.conversationService.findForReader(data.conversationId, userId);
+      if (readOnly) {
+        // The landlord has caught up with their agent's chat. Nothing in it was sent to them.
+        const at = await this.conversationService.landlordRead(data.conversationId, userId);
+        this.server.to([`user:${conversation.participantOneId}`, `user:${conversation.participantTwoId}`]).emit('landlord_read', { conversationId: data.conversationId, userId, at });
+        return { success: true, count: 0 };
+      }
       const otherUserId =
         conversation.participantOneId === userId
           ? conversation.participantTwoId
@@ -671,6 +709,7 @@ export class ChatGateway
         conversationId: data.conversationId,
         userId: userId,
         count: count,
+        at: new Date(),
       });
 
       // Also emit to the conversation room
@@ -680,6 +719,7 @@ export class ChatGateway
           conversationId: data.conversationId,
           userId: userId,
           count: count,
+          at: new Date(),
         });
 
       // FIX: Get the updated unread count and emit it to the current user
@@ -737,10 +777,7 @@ export class ChatGateway
     if (!userId) return { success: false, error: 'User not authenticated' };
 
     try {
-      await this.conversationService.findForParticipant(
-        data.conversationId,
-        userId,
-      );
+      await this.conversationService.findForReader(data.conversationId, userId);
     } catch (error) {
       this.logger.warn(
         `🚫 User ${userId} refused from conversation ${data.conversationId}: ${error.message}`,
@@ -760,10 +797,18 @@ export class ChatGateway
     }
     this.conversationRooms.get(data.conversationId)?.add(client.id);
 
+    this.viewing(client, data.conversationId);
+
     client.emit('joined_conversation', {
       conversationId: data.conversationId,
       success: true,
     });
+  }
+
+  /** They switched to another tab or app, or came back. */
+  @SubscribeMessage('looking_at')
+  handleLookingAt(@MessageBody() data: { conversationId: string; looking: boolean }, @ConnectedSocket() client: Socket) {
+    if (client.rooms.has(`conversation:${data.conversationId}`)) this.viewing(client, data.looking ? data.conversationId : null);
   }
 
   @SubscribeMessage('leave_conversation')
@@ -775,6 +820,7 @@ export class ChatGateway
       `📤 Client ${client.id} leaving conversation: ${data.conversationId}`,
     );
     client.leave(`conversation:${data.conversationId}`);
+    if (this.viewers.isOpen(client.id, data.conversationId)) this.viewing(client, null);
 
     const room = this.conversationRooms.get(data.conversationId);
     if (room) {

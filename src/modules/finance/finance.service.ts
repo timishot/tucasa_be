@@ -37,6 +37,7 @@ import {
   RecordTransferDto,
 } from '@/common/dto/finance.dto';
 import { MailService } from '@/modules/mail/mail.service';
+import { isKeptCaution, isLandlordShare, isPayable } from '@/modules/payments/landlord-share';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { transferView } from '@/modules/agents/agents.service';
 import { getAllowedOrigins } from '@/config/origins.config';
@@ -50,7 +51,7 @@ export const ACCOUNT_INFO: Record<LedgerAccountCode, { label: string; kind: 'ass
   PAYSTACK_CLEARING: { label: 'Money held with Paystack', kind: 'asset' },
   LANDLORD_PAYABLE: { label: 'Rent owed to landlords', kind: 'liability' },
   AGREEMENT_FEE_PAYABLE: { label: 'Agreement fees owed', kind: 'liability' },
-  CAUTION_DEPOSIT_LIABILITY: { label: 'Caution deposits held', kind: 'liability' },
+  CAUTION_DEPOSIT_LIABILITY: { label: 'Caution fees held', kind: 'liability' },
   TU_CASA_COMMISSION_REVENUE: { label: "TuCasa's service fee", kind: 'revenue' },
   REFUND_PAYABLE: { label: 'Refunds owed to tenants', kind: 'liability' },
   PAYSTACK_FEES_EXPENSE: { label: 'Paystack fees', kind: 'expense' },
@@ -69,7 +70,7 @@ const TENANT_LINE: Record<AllocationType, string> = {
   AGENT_COMMISSION: 'Rent',
   COMMISSION: 'TuCasa service fee',
   AGREEMENT_FEE: 'Agreement fee',
-  CAUTION_FEE: 'Caution deposit (refundable)',
+  CAUTION_FEE: 'Caution fee',
 };
 
 const LIVE_REFUND = [RefundStatus.PROCESSING, RefundStatus.SUCCESS];
@@ -104,9 +105,9 @@ export class FinanceService {
     const balances = await this.balances();
     const balance = (code: LedgerAccountCode) => balances.find((b) => b.account === code)?.balanceKobo ?? 0;
 
-    const shares = await this.earnedShares([AllocationType.RENT, AllocationType.AGENT_COMMISSION]);
-    const sum = (type: AllocationType, pick: (r: ShareRow) => boolean) =>
-      shares.filter((r) => r.a.type === type && pick(r)).reduce((t, r) => t + Number(r.a.amountKobo), 0);
+    const shares = await this.earnedShares();
+    const sum = (whose: 'landlord' | 'agent', pick: (r: ShareRow) => boolean) =>
+      shares.filter((r) => isLandlordShare(r.a) === (whose === 'landlord') && pick(r)).reduce((t, r) => t + Number(r.a.amountKobo), 0);
 
     const refunded = await this.ds
       .getRepository(Refund)
@@ -126,16 +127,16 @@ export class FinanceService {
       paidCount: Number(status(PaymentStatus.SUCCESS)?.count ?? 0),
       commissionKobo: balance(LedgerAccountCode.TU_CASA_COMMISSION_REVENUE),
       landlord: {
-        pendingKobo: sum(AllocationType.RENT, (r) => r.stage === 'pending'),
-        availableKobo: sum(AllocationType.RENT, (r) => r.stage === 'available'),
-        paidKobo: sum(AllocationType.RENT, (r) => r.stage === 'paid'),
-        toRecoverKobo: sum(AllocationType.RENT, (r) => r.toRecover),
+        pendingKobo: sum('landlord', (r) => r.stage === 'pending'),
+        availableKobo: sum('landlord', (r) => r.stage === 'available'),
+        paidKobo: sum('landlord', (r) => r.stage === 'paid'),
+        toRecoverKobo: sum('landlord', (r) => r.toRecover),
       },
       agent: {
-        pendingKobo: sum(AllocationType.AGENT_COMMISSION, (r) => r.stage === 'pending'),
-        availableKobo: sum(AllocationType.AGENT_COMMISSION, (r) => r.stage === 'available'),
-        paidKobo: sum(AllocationType.AGENT_COMMISSION, (r) => r.stage === 'paid'),
-        toRecoverKobo: sum(AllocationType.AGENT_COMMISSION, (r) => r.toRecover),
+        pendingKobo: sum('agent', (r) => r.stage === 'pending'),
+        availableKobo: sum('agent', (r) => r.stage === 'available'),
+        paidKobo: sum('agent', (r) => r.stage === 'paid'),
+        toRecoverKobo: sum('agent', (r) => r.toRecover),
       },
       refunds: {
         dueCount: Number(status(PaymentStatus.REQUIRES_REVIEW)?.count ?? 0),
@@ -234,10 +235,11 @@ export class FinanceService {
       : [];
     const landlordName = personName(payment.booking?.property?.landlord?.user);
 
-    const liveRefund = refunds.find((r) => LIVE_REFUND.includes(r.status));
+    const liveRefund = refunds.find((r) => r.forCaution || LIVE_REFUND.includes(r.status));
     return {
       ...this.paymentRow(payment, (await this.feesKept([id])).get(id)),
       feesKobo: typeof payment.gatewayResponse?.fees === 'number' ? payment.gatewayResponse.fees : null,
+      last4: ((payment.gatewayResponse?.authorization as { last4?: string } | undefined)?.last4) ?? null,
       canRefund:
         [PaymentStatus.SUCCESS, PaymentStatus.REQUIRES_REVIEW].includes(payment.status) && !liveRefund,
       canRefundByPaystack: !!payment.paystackReference,
@@ -256,11 +258,13 @@ export class FinanceService {
           refundedAt: a.refundedAt,
           recoveredAt: a.recoveredAt,
           beneficiary:
-            a.type === AllocationType.RENT
+            isLandlordShare(a)
               ? landlordName ?? 'Landlord'
               : a.type === AllocationType.AGENT_COMMISSION
                 ? personName(agent?.user) ?? 'Agent'
-                : 'TuCasa',
+                : a.type === AllocationType.CAUTION_FEE
+                  ? personName(payment.tenant) ?? 'Tenant'
+                  : 'TuCasa',
         };
       }),
       ledger: ledger.map((l) => this.ledgerRow(l)),
@@ -278,6 +282,8 @@ export class FinanceService {
         gatewayReference: r.paystackRefundReference,
         amountKobo: Number(r.amountKobo),
         reason: r.reason,
+        forCaution: r.forCaution && !r.takenFrom,
+        takenFrom: r.takenFrom,
         status: r.status,
         failureReason: r.failureReason,
         createdAt: r.createdAt,
@@ -288,10 +294,12 @@ export class FinanceService {
 
   /** The invoice for the payment that settled a booking. */
   async invoiceForBooking(bookingId: string, user: Users) {
-    const payment = await this.ds.getRepository(Payment).findOne({
+    const payments = await this.ds.getRepository(Payment).find({
       where: { bookingId, status: In([PaymentStatus.SUCCESS, PaymentStatus.REVERSED, PaymentStatus.REQUIRES_REVIEW]) },
       order: { paidAt: 'DESC' },
     });
+    // A second, accidental one never hides the one that got them the home.
+    const payment = payments.find((p) => p.status === PaymentStatus.SUCCESS) ?? payments[0];
     if (!payment) throw new NotFoundException('This booking has not been paid for');
     return this.invoice(payment.id, user);
   }
@@ -313,7 +321,7 @@ export class FinanceService {
       lines.set(label, (lines.get(label) ?? 0) + Number(a.amountKobo));
     }
     const refund = await this.ds.getRepository(Refund).findOne({
-      where: { paymentId: id, status: In(LIVE_REFUND) },
+      where: { paymentId: id, forCaution: false, status: In(LIVE_REFUND) },
       order: { createdAt: 'DESC' },
     });
     const property = payment.booking?.property;
@@ -345,8 +353,8 @@ export class FinanceService {
 
   // ─── Landlord payouts ────────────────────────────────────────
 
-  /** Rent and agent shares from payments that went through (or were refunded after). */
-  private async earnedShares(types: AllocationType[], landlordId?: string) {
+  /** Landlords' and agents' shares of payments that went through (or were refunded after). */
+  private async earnedShares(landlordId?: string) {
     const qb = this.ds
       .getRepository(PaymentAllocation)
       .createQueryBuilder('a')
@@ -356,18 +364,17 @@ export class FinanceService {
       .leftJoinAndSelect('a.booking', 'booking')
       .leftJoinAndSelect('booking.user', 'tenant')
       .leftJoinAndSelect('booking.property', 'property')
-      .where('a.type IN (:...types)', { types })
       .orderBy('payment.paidAt', 'DESC');
     if (landlordId) qb.andWhere('a.beneficiaryId = :landlordId', { landlordId });
     const rows = await qb.getMany();
-    return rows.map((a) => {
+    return rows.filter(isPayable).map((a) => {
       const { stage, availableAt } = shareStage(a, a.payment?.paidAt);
       return { a, stage, availableAt, toRecover: !!a.refundedAt && !!a.releasedAt && !a.recoveredAt };
     });
   }
 
   async listPayouts(q: AdminPayoutsQueryDto) {
-    const rows = await this.earnedShares([AllocationType.RENT], q.landlordId);
+    const rows = (await this.earnedShares(q.landlordId)).filter((r) => isLandlordShare(r.a));
     const landlordIds = [...new Set(rows.map((r) => r.a.beneficiaryId).filter(Boolean))] as string[];
     const landlords = landlordIds.length
       ? await this.ds.getRepository(Landlord).find({ where: { id: In(landlordIds) }, relations: ['user'] })
@@ -386,7 +393,9 @@ export class FinanceService {
         id: a.id,
         paymentId: a.paymentId,
         amountKobo: Number(a.amountKobo),
-        agentShareKobo: Number(agentShares.find((s) => s.paymentId === a.paymentId)?.amountKobo ?? 0),
+        /** Money kept from a caution fee, not rent. */
+        forCaution: isKeptCaution(a),
+        agentShareKobo: isKeptCaution(a) ? 0 : Number(agentShares.find((s) => s.paymentId === a.paymentId)?.amountKobo ?? 0),
         currency: a.payment?.currency ?? 'NGN',
         status: a.status,
         stage,
@@ -440,24 +449,25 @@ export class FinanceService {
   async recordPayout(allocationId: string, adminId: string, dto: RecordTransferDto) {
     let landlordId = '';
     let amountKobo = 0;
+    let what = '';
     await this.ds.transaction(async (em) => {
       const a = await em.findOne(PaymentAllocation, {
-        where: { id: allocationId, type: AllocationType.RENT },
+        where: { id: allocationId },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!a) throw new NotFoundException('Rent share not found');
-      if (a.status !== AllocationStatus.HELD) throw new ConflictException('This rent has already been settled');
+      if (!a || !isLandlordShare(a)) throw new NotFoundException('Landlord share not found');
+      if (a.status !== AllocationStatus.HELD) throw new ConflictException('This money has already been settled');
       await this.payouts.assertNoTransferInFlight([a.id], em);
       // Settled by hand: it no longer waits for approval.
       await em.delete(Payout, { allocationId: a.id, status: PayoutStatus.ELIGIBLE });
       const payment = await em.findOne(Payment, { where: { id: a.paymentId } });
       if (payment?.status !== PaymentStatus.SUCCESS) {
-        throw new BadRequestException("This payment didn't go through, so there's no rent to send");
+        throw new BadRequestException("This payment didn't go through, so there's nothing to send");
       }
       const { stage, availableAt } = shareStage(a, payment.paidAt);
       if (stage === 'pending') {
         throw new BadRequestException(
-          `This rent is on hold until ${availableAt?.toDateString()}, two working days after the tenant paid.`,
+          `This money is on hold until ${availableAt?.toDateString()}, two working days after the tenant paid.`,
         );
       }
       const reference = dto.reference.trim();
@@ -487,18 +497,19 @@ export class FinanceService {
         payoutId: payout.id,
         amountKobo: a.amountKobo,
         metadata: { allocationId: a.id, landlordId: a.beneficiaryId, reference },
-        description: `Rent paid out to landlord for booking ${a.bookingId}`,
+        description: `${isKeptCaution(a) ? 'Kept caution fee' : 'Rent'} paid out to landlord for booking ${a.bookingId}`,
       };
       await em.save(
         em.create(LedgerEntry, [
-          { ...base, accountCode: LedgerAccountCode.LANDLORD_PAYABLE, entryType: LedgerEntryType.DEBIT },
+          { ...base, accountCode: isKeptCaution(a) ? LedgerAccountCode.CAUTION_DEPOSIT_LIABILITY : LedgerAccountCode.LANDLORD_PAYABLE, entryType: LedgerEntryType.DEBIT },
           { ...base, accountCode: LedgerAccountCode.LANDLORD_PAYOUT_PAID, entryType: LedgerEntryType.CREDIT },
         ]),
       );
       landlordId = a.beneficiaryId!;
       amountKobo = Number(a.amountKobo);
+      what = isKeptCaution(a) ? 'from a caution fee' : 'of rent';
     });
-    void this.notifyLandlordPaid(landlordId, amountKobo, dto.reference.trim());
+    void this.notifyLandlordPaid(landlordId, amountKobo, what, dto.reference.trim());
     return (await this.listPayouts({ stage: 'all' })).items.find((i) => i.id === allocationId);
   }
 
@@ -541,7 +552,7 @@ export class FinanceService {
     return { id: allocationId, recovered: true };
   }
 
-  private async notifyLandlordPaid(landlordId: string, amountKobo: number, reference: string) {
+  private async notifyLandlordPaid(landlordId: string, amountKobo: number, what: string, reference: string) {
     try {
       const landlord = await this.ds.getRepository(Landlord).findOne({ where: { id: landlordId }, relations: ['user'] });
       if (!landlord?.user?.email) return;
@@ -552,11 +563,14 @@ export class FinanceService {
         `TuCasa sent you ${amount}`,
         [
           `Hi ${personName(landlord.user) ?? 'there'},`,
-          `TuCasa has sent ${amount} of rent to your bank account${
+          `TuCasa has sent ${amount} ${what} to your bank account${
             landlord.payoutAccountNumber ? ` ending ${landlord.payoutAccountNumber.slice(-4)}` : ''
           }. Transfer reference: ${reference}.`,
         ],
         { url: `${site}/landlord/dashboard`, label: 'See your rent' },
+        undefined,
+        false,
+        'payout',
       );
     } catch (err) {
       this.logger.warn(`Couldn't email landlord ${landlordId} about a payout: ${err.message}`);

@@ -9,6 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Not, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import {
+  AllocationType,
   LedgerAccountCode,
   LedgerEntry,
   LedgerEntryType,
@@ -19,7 +20,9 @@ import {
   RefundStatus,
 } from '@entities/payments';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
-import { Property, PropertyStatus } from '@entities/property/property.entity';
+import { statusOnceEmpty } from '@/modules/viewings/taken-down';
+import { Property } from '@entities/property/property.entity';
+import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { PaymentsService } from '@/modules/payments/payments.service';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
@@ -41,23 +44,8 @@ export class RefundsService {
     private readonly paystack: PaystackService,
     private readonly payments: PaymentsService,
     private readonly payouts: PayoutsService,
+    private readonly news: TenantNewsService,
   ) {}
-
-  /** Payments that lost the race for a property and must go back to the tenant. */
-  async listPendingRefunds(): Promise<Payment[]> {
-    return this.paymentRepo.find({
-      where: { status: PaymentStatus.REQUIRES_REVIEW },
-      order: { paidAt: 'DESC' },
-    });
-  }
-
-  /** Kept for the old route: refund a lost-race payment through Paystack. */
-  async refundLostRacePayment(paymentId: string, adminId: string) {
-    return this.refundPayment(paymentId, adminId, {
-      method: 'paystack',
-      reason: 'Another tenant paid for this property first',
-    });
-  }
 
   /**
    * Give a tenant their money back, by Paystack or by a transfer made
@@ -65,11 +53,14 @@ export class RefundsService {
    * TuCasa's commission, fees, agent share), and if the tenant had won the
    * property the booking is cancelled and the property reopened.
    */
-  async refundPayment(paymentId: string, adminId: string, dto: RefundPaymentDto) {
+  async refundPayment(paymentId: string, adminId: string, dto: RefundPaymentDto, opts: { approvedBy?: string; keepServiceFee?: boolean } = {}) {
     const payment = await this.paymentRepo.findOne({ where: { id: paymentId } });
     if (!payment) throw new NotFoundException('Payment not found');
     if (![PaymentStatus.SUCCESS, PaymentStatus.REQUIRES_REVIEW].includes(payment.status)) {
       throw new BadRequestException(`A ${payment.status.toLowerCase()} payment can't be refunded`);
+    }
+    if (await this.refundRepo.exists({ where: { paymentId, forCaution: true } })) {
+      throw new ConflictException('Part of this payment has already gone back, so the whole payment can\'t be refunded');
     }
     if (await this.refundRepo.exists({ where: { paymentId, status: In(LIVE_REFUND) } })) {
       throw new ConflictException('This payment has already been refunded');
@@ -89,7 +80,7 @@ export class RefundsService {
     await this.payouts.assertNoTransferInFlight(shareIds);
 
     // Sending again a refund for a tenant who cancelled: TuCasa still keeps its fee.
-    const keptKobo = await this.serviceFeeKept(paymentId);
+    const keptKobo = opts.keepServiceFee ? await this.serviceFeeIn(paymentId) : await this.serviceFeeKept(paymentId);
     const amountKobo = Number(payment.amountKobo) - keptKobo;
 
     const wasWinner = payment.status === PaymentStatus.SUCCESS;
@@ -118,7 +109,7 @@ export class RefundsService {
         // Paystack confirms by webhook; a manual transfer is already done.
         status: dto.method === 'paystack' ? RefundStatus.PROCESSING : RefundStatus.SUCCESS,
         requestedBy: adminId,
-        approvedBy: adminId,
+        approvedBy: opts.approvedBy ?? adminId,
         gatewayResponse: { method: dto.method },
         processedAt: dto.method === 'manual' ? new Date() : null!,
       }),
@@ -132,11 +123,17 @@ export class RefundsService {
     if (wasWinner) await this.releaseProperty(payment.bookingId, dto.reason.trim());
 
     this.logger.log(`Refund ${refund.reference} for payment ${payment.reference} by ${adminId}`);
+    void this.news.refundSent(refund);
     return refund;
   }
 
   newReference() {
     return `RF-${randomBytes(5).toString('hex').toUpperCase()}`;
+  }
+
+  private async serviceFeeIn(paymentId: string): Promise<number> {
+    const fee = await this.dataSource.getRepository(PaymentAllocation).findOne({ where: { paymentId, type: AllocationType.COMMISSION } });
+    return Number(fee?.amountKobo ?? 0);
   }
 
   /** What TuCasa keeps of this payment because the tenant cancelled; 0 for every other refund. */
@@ -146,7 +143,7 @@ export class RefundsService {
   }
 
   private latest(paymentId: string) {
-    return this.refundRepo.findOne({ where: { paymentId }, order: { createdAt: 'DESC' } });
+    return this.refundRepo.findOne({ where: { paymentId, forCaution: false }, order: { createdAt: 'DESC' } });
   }
 
   /** Ask Paystack to send a refund we've already recorded. If it can't, an admin takes over. */
@@ -162,6 +159,7 @@ export class RefundsService {
     // Only the reference: Paystack's webhook may already have set the status.
     await this.refundRepo.update(refund.id, { paystackRefundReference: refundId });
     await this.settleRefundLedger(payment.id, refund);
+    void this.news.refundSent(refund);
   }
 
   /** Puts a refund that didn't go out on the admin's "Waiting for a refund" list. */
@@ -225,11 +223,12 @@ export class RefundsService {
       booking.cancelledAt = new Date();
       booking.cancellationReason = `Refunded: ${reason}`;
       await em.save(booking);
+      await this.payments.reopenRenewalIn(em, booking.id);
       const stillLet = await em.count(Booking, {
         where: { propertyId: booking.propertyId, id: Not(booking.id), status: BookingStatus.COMPLETED },
       });
       if (!stillLet) {
-        await em.update(Property, booking.propertyId, { status: PropertyStatus.PUBLISHED });
+        await em.update(Property, booking.propertyId, { status: await statusOnceEmpty(em, booking.propertyId) });
       }
     });
   }
@@ -263,6 +262,8 @@ export class RefundsService {
       amountKobo: Number(r.amountKobo),
       currency: r.payment?.currency ?? 'NGN',
       reason: r.reason,
+      forCaution: r.forCaution && !r.takenFrom,
+      takenFrom: r.takenFrom,
       status: r.status,
       failureReason: r.failureReason,
       createdAt: r.createdAt,

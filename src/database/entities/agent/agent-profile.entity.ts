@@ -110,6 +110,36 @@ export class AgentProfile {
   @Column({ type: 'text', nullable: true })
   rejectionReason: string | null;
 
+  /** The invite code they applied with. */
+  @Column({ type: 'uuid', nullable: true })
+  codeId: string | null;
+
+  /** Ops meets every applicant. This is when and where. */
+  @Column({ type: 'timestamptz', nullable: true })
+  meetAt: Date | null;
+
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  meetPlace: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  meetById: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  metAt: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  metById: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  metNote: string | null;
+
+  /** Their ID was looked at beside the person. */
+  @Column({ type: 'timestamptz', nullable: true })
+  idCheckedAt: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  idCheckedById: string | null;
+
   /** Admin (tucasa) or landlord user (personal) who added the agent. */
   @Column({ type: 'uuid', nullable: true })
   createdById: string;

@@ -71,27 +71,6 @@ export class ManagementController {
     return management;
   }
 
-  @Get(':userId')
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({
-    summary: 'Get management preference by user ID (Admin only)',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Management preference retrieved successfully',
-    type: ManagementResponseDto,
-  })
-  @ApiResponse({ status: 404, description: 'Management preference not found' })
-  async findByUserId(@Param('userId') userId: string) {
-    const management = await this.managementService.findByUserId(userId);
-    if (!management) {
-      throw new NotFoundException(
-        `Management preference for user ${userId} not found`,
-      );
-    }
-    return management;
-  }
-
   @Put()
   @Roles([ROLE.TENANT, ROLE.LANDLORD, ROLE.AGENT])
   @ApiOperation({ summary: 'Update current user management preference' })

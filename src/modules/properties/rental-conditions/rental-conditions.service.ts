@@ -959,6 +959,18 @@ export class RentalConditionsService {
     }
   }
 
+  /** A bill that's included, or a damage fee they've taken off, keeps none of its old amounts. */
+  private leftovers(dto: UpdateRentalConditionsDto): Record<string, null> {
+    const gone: string[] = [];
+    for (const bill of ['electricity', 'water', 'wasteDisposal', 'internet'] as const) {
+      const type = dto[`${bill}Type`];
+      if (type !== undefined && type !== FeeType.SEPARATE) gone.push(`${bill}Fee`, `${bill}Frequency`, `${bill}Calculation`);
+    }
+    if (dto.hasDamageFee === false) gone.push('damageFee', 'damageType', 'damageDescription');
+    if (dto.hasMiscellaneousFee === false) gone.push('miscellaneousFee', 'miscellaneousType', 'miscellaneousFrequency', 'miscellaneousDescription');
+    return Object.fromEntries(gone.map((k) => [k, null]));
+  }
+
   /**
    * Create rental conditions for a property
    */
@@ -1051,7 +1063,9 @@ export class RentalConditionsService {
       return this.findByPropertyId(propertyId);
     } else {
       // Update existing
-      Object.assign(rentalConditions, dto);
+      // Their own fees are replaced below. Putting them on here would cut the saved ones loose.
+      const { customFees: _replaced, ...own } = dto;
+      Object.assign(rentalConditions, own, this.leftovers(dto));
       const saved = await this.rentalConditionsRepo.save(rentalConditions);
 
       // ✅ Handle custom fees update

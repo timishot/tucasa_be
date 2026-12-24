@@ -1,10 +1,10 @@
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { MailService } from '../mail/mail.service';
 import { CreateSupportMessageDto } from './support.dto';
-import { SupportMessage } from './support-message.entity';
+import { SupportMessage, SupportReply } from './support-message.entity';
 
 const WINDOW_MS = 60 * 60 * 1000;
 const MAX_PER_WINDOW = 5;
@@ -31,6 +31,13 @@ export class SupportService {
       throw new HttpException('Too many messages. Try again in an hour, or call us.', HttpStatus.TOO_MANY_REQUESTS);
     }
     this.recent.set(sender, [...times, now]);
+
+    // They're still waiting on an earlier one, so this joins it. Only when signed in: anyone can type an email.
+    const open = userId ? await this.repo.findOne({ where: { userId, solvedAt: IsNull() }, order: { createdAt: 'DESC' } }) : null;
+    if (open) {
+      await this.repo.manager.insert(SupportReply, { messageId: open.id, staffId: null, text: dto.message.trim() });
+      return { received: true, id: open.id };
+    }
 
     const saved = await this.repo.save(
       this.repo.create({

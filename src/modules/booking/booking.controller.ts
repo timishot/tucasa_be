@@ -395,6 +395,7 @@ import {
   Put,
   Delete,
   Param,
+  ParseUUIDPipe,
   Query,
   HttpCode,
   HttpStatus,
@@ -407,6 +408,9 @@ import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { Users, Role } from '@/database/entities';
 import {
   CreateBookingDto,
+  AskAgainDto,
+  AskForDocumentDto,
+  SentFileDto,
   UpdateBookingStatusDto,
   BookingResponseDto,
   PropertyBriefDto,
@@ -418,10 +422,14 @@ import { OwnsProperty } from '@/common/guards/property-owner.guard';
 import { PropertiesService } from '@/modules/properties/properties.service';
 import { LandlordsService } from '@/modules/landords/landlords.service';
 import { BookingsService } from '@/modules/booking/booking.service';
+import { RequestDocumentsService } from '@/modules/booking/request-documents.service';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { BookingStatus } from '@entities/booking/booking.entity';
+import { RENTED_TO_ANOTHER } from './booking-rules';
 import { UndoApprovalDto } from '@/common/dto/viewing.dto';
+import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { StaffCan } from '@/modules/staff/staff-can';
 
 @ApiTags('Bookings')
 @Controller('bookings')
@@ -432,6 +440,8 @@ export class BookingsController {
     private readonly landlordsService: LandlordsService,
     private readonly agentsService: AgentsService,
     private readonly viewingsService: ViewingsService,
+    private readonly identity: IdentityCheckService,
+    private readonly documents: RequestDocumentsService,
   ) {}
 
   @Post()
@@ -452,9 +462,20 @@ export class BookingsController {
     @Body() dto: CreateBookingDto,
     @CurrentUser() user: Users,
   ): Promise<BookingResponseDto> {
-    const booking = await this.bookingsService.create(user.id, dto);
-    void this.agentsService.notifyNewBooking(booking.id);
-    return this.mapToResponseDto(booking);
+    const documents = await Promise.all((dto.documents ?? []).map((d) => this.documents.received(d)));
+    const booking = await this.bookingsService.create(user.id, { ...dto, documents });
+    if (await this.agentsService.agentLookingAfter(booking.propertyId)) {
+      void this.agentsService.notifyNewBooking(booking.id);
+      return this.mapToResponseDto(booking);
+    }
+    return this.mapToResponseDto(await this.bookingsService.acceptByItself(booking));
+  }
+
+  /** Says beside each tenant whether TuCasa has checked their ID. */
+  private async withIdChecks(dtos: BookingResponseDto[]): Promise<BookingResponseDto[]> {
+    const checked = await this.identity.checkedAmong(dtos.map((d) => d.userId));
+    for (const d of dtos) if (d.user) d.user.idChecked = checked.has(d.userId);
+    return dtos;
   }
 
   /** The tenant sees which agent handles their booking; everyone else, the agent's share of the rent. */
@@ -464,6 +485,10 @@ export class BookingsController {
       dto.agent = await this.agentsService.contactForBooking(booking);
     } else {
       dto.agentShare = await this.agentsService.shareForBooking(booking);
+      await this.withIdChecks([dto]);
+      // What a tenant sent is hidden again once the request has closed.
+      if (user.role !== ROLE.ADMIN && [BookingStatus.REJECTED, BookingStatus.CANCELLED].includes(booking.status)) dto.documents = [];
+      if (dto.paidByAnother) dto.paidBy = await this.bookingsService.whoPaidFor(booking.propertyId);
     }
     return dto;
   }
@@ -487,7 +512,7 @@ export class BookingsController {
 
     return {
       ...result,
-      data: result.data.map((booking) => this.mapToResponseDto(booking)),
+      data: await this.withIdChecks(result.data.map((booking) => this.mapToResponseDto(booking))),
     };
   }
 
@@ -573,7 +598,7 @@ export class BookingsController {
 
     return {
       ...result,
-      data: result.data.map((booking) => this.mapToResponseDto(booking)),
+      data: await this.withIdChecks(result.data.map((booking) => this.mapToResponseDto(booking))),
     };
   }
 
@@ -684,10 +709,15 @@ export class BookingsController {
         hasBookings,
       );
 
-    return result;
+    // Whose turn it is on a home an agent looks after.
+    const data = await Promise.all(
+      result.data.map(async (p) => ({ ...p, agentName: (await this.agentsService.agentLookingAfter(p.id))?.name ?? null })),
+    );
+    return { ...result, data };
   }
 
   @Put(':id/status')
+  @StaffCan('cancel_booking', { item: 'booking', did: ({ name, body }) => `Changed booking ${name} to ${body.status}`, why: 'reason' })
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @ApiOperation({ summary: 'Update booking status (Landlord/Admin only)' })
   @ApiResponse({
@@ -714,6 +744,7 @@ export class BookingsController {
         'You can only update bookings for properties you look after',
       );
     }
+    await this.identity.assertAgent(user);
     // On a home an agent looks after, only the agent answers. The landlord
     // can undo the agent's yes (PUT :id/undo-approval) or take the home back.
     if (user.role === Role.LANDLORD) {
@@ -737,6 +768,30 @@ export class BookingsController {
       void this.agentsService.notifyAgentAnswered(id, user, dto.status);
     }
     return this.mapToResponseDto(updatedBooking);
+  }
+
+  @Post(':id/documents/:documentId/ask-again')
+  @Roles([ROLE.LANDLORD, ROLE.AGENT])
+  @ApiOperation({ summary: 'Ask the tenant for a document again' })
+  async askAgain(@Param('id', ParseUUIDPipe) id: string, @Param('documentId') documentId: string, @Body() dto: AskAgainDto, @CurrentUser() user: Users) {
+    await this.documents.askAgain(id, documentId, user, dto);
+    return this.findById(id, user);
+  }
+
+  @Post(':id/documents/ask')
+  @Roles([ROLE.LANDLORD, ROLE.AGENT])
+  @ApiOperation({ summary: "Ask the tenant for a document that didn't come with their request" })
+  async askForDocument(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AskForDocumentDto, @CurrentUser() user: Users) {
+    await this.documents.ask(id, user, dto);
+    return this.findById(id, user);
+  }
+
+  @Put(':id/documents/:documentId')
+  @Roles([ROLE.TENANT])
+  @ApiOperation({ summary: "Send a document again, when it's been asked for" })
+  async sendAgain(@Param('id', ParseUUIDPipe) id: string, @Param('documentId') documentId: string, @Body() dto: SentFileDto, @CurrentUser() user: Users) {
+    await this.documents.sendAgain(id, documentId, user.id, dto);
+    return this.findById(id, user);
   }
 
   @Put(':id/undo-approval')
@@ -781,25 +836,6 @@ export class BookingsController {
     return this.mapToResponseDto(booking);
   }
 
-  @Post('admin/expire-elapsed')
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({
-    summary: 'Manually trigger booking expiry scan (admin only)',
-  })
-  async expireElapsed(@CurrentUser() user: Users) {
-    const count = await this.bookingsService.expireElapsedBookings();
-    return { expiredCount: count };
-  }
-
-  @Delete(':id')
-  @Roles([ROLE.ADMIN])
-  @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete booking (Admin only)' })
-  @ApiResponse({ status: 204, description: 'Booking deleted successfully' })
-  async delete(@Param('id') id: string): Promise<void> {
-    await this.bookingsService.delete(id);
-  }
-
   /**
    * Map Booking entity to BookingResponseDto with property, user,
    * and computed payment information.
@@ -815,6 +851,7 @@ export class BookingsController {
       status: booking.status,
       specialRequests: booking.specialRequests,
       documents: booking.documents,
+      documentsAsked: booking.documentsAsked ?? [],
       confirmedAt: booking.confirmedAt,
       confirmedBy: booking.confirmedBy,
       cancelledAt: booking.cancelledAt,
@@ -826,10 +863,15 @@ export class BookingsController {
       approvedUntil: booking.paymentWindowExpiresAt,
       // The landlord undid their agent's yes (reason goes to the agent only).
       undone: !!booking.undoneAt,
+      renewedFromId: booking.renewedFromId ?? null,
+      // Someone else paid for the home first.
+      paidByAnother: booking.status === BookingStatus.CANCELLED && booking.cancellationReason === RENTED_TO_ANOTHER,
+      passReason: booking.passReason ?? null,
     };
 
     // ─── Compute payment status from the payments relation ────
-    const payments: any[] = booking.payments || [];
+    // One for another year isn't about this booking, until it goes through and gets its own.
+    const payments: any[] = (booking.payments || []).filter((p) => !p.renewalId || booking.renewedFromId);
 
     const latestPayment = payments
       .slice()
@@ -886,9 +928,13 @@ export class BookingsController {
         lga: booking.property.lga,
         state: booking.property.state,
         country: booking.property.country,
-        price: booking.property.price,
+        // What they agreed to pay, even if the listing has changed since.
+        price: booking.agreedRent ?? booking.property.price,
+        period: booking.property.period,
         currency: booking.property.currency,
         propertyType: booking.property.propertyType,
+        title: booking.property.title,
+        flat: booking.status === BookingStatus.COMPLETED ? booking.property.flat : null,
         listingType: booking.property.listingType,
         status: booking.property.status,
         media: booking.property.media
@@ -909,6 +955,9 @@ export class BookingsController {
         lastName: booking.user.lastName,
         email: booking.user.email,
         phoneNumber: booking.user.phoneNumber,
+        occupation: booking.user.occupation,
+        image: booking.user.image ?? null,
+        joinedAt: booking.user.createdAt,
       };
     }
 

@@ -1,4 +1,5 @@
 // modules/properties/rental-conditions/rental-conditions.controller.ts
+import { StaffCan } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -22,6 +23,7 @@ import {
 } from '@/common/dto/rental-conditions.dto';
 
 @ApiTags('Rental Conditions')
+@StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
 @Controller('properties/:propertyId/rental-conditions')
 export class RentalConditionsController {
   constructor(
@@ -30,7 +32,7 @@ export class RentalConditionsController {
 
   @Post()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Create rental conditions for a property' })
   @ApiResponse({
     status: 201,
@@ -75,7 +77,7 @@ export class RentalConditionsController {
 
   @Put()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Update rental conditions (creates if not exists)' })
   @ApiResponse({
     status: 200,
@@ -91,7 +93,7 @@ export class RentalConditionsController {
 
   @Delete()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete rental conditions' })
   @ApiResponse({

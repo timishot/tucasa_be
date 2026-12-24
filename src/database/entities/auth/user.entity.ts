@@ -59,6 +59,10 @@ export class Users {
   @Column({ default: false })
   banned: boolean;
 
+  /** Set by the sign-in library once they turn on two-step login. */
+  @Column({ default: false })
+  twoFactorEnabled: boolean;
+
   @Column({ nullable: true })
   phoneNumber: string;
 
@@ -80,6 +84,10 @@ export class Users {
   /** A short note about the tenant. Landlords see it on requests. */
   @Column({ type: 'text', nullable: true })
   bio: string | null;
+
+  /** "English, Yoruba". Tenants see it on a landlord's homes. */
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  languages: string | null;
 
   /** JSON of which notices go by email, SMS and in the app. Null means the defaults. */
   @Column({ type: 'text', nullable: true })

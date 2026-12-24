@@ -1,4 +1,5 @@
 // modules/properties/rules-preferences/rules-preferences.controller.ts
+import { StaffCan } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -22,6 +23,7 @@ import {
 import { RulesPreferencesService } from './rules-preferences.service';
 
 @ApiTags('Rules Preferences')
+@StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
 @Controller('properties/:propertyId/rules-preferences')
 export class RulesPreferencesController {
   constructor(
@@ -30,7 +32,7 @@ export class RulesPreferencesController {
 
   @Post()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Create rules preferences for a property' })
   @ApiResponse({
     status: 201,
@@ -75,7 +77,7 @@ export class RulesPreferencesController {
 
   @Put()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Update rules preferences (creates if not exists)' })
   @ApiResponse({
     status: 200,
@@ -91,7 +93,7 @@ export class RulesPreferencesController {
 
   @Delete()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete rules preferences' })
   @ApiResponse({

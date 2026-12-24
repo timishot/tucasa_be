@@ -1,13 +1,12 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { PricingSettings } from '@entities/payments';
-import { Users } from '@database/entities';
-import { AdminPricingController, PricingController } from './pricing.controller';
+import { FeeRule, PricingSettings } from '@entities/payments';
+import { PricingController } from './pricing.controller';
 import { PricingService } from './pricing.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([PricingSettings, Users])],
-  controllers: [PricingController, AdminPricingController],
+  imports: [TypeOrmModule.forFeature([PricingSettings, FeeRule])],
+  controllers: [PricingController],
   providers: [PricingService],
   exports: [PricingService],
 })

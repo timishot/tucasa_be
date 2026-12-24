@@ -19,7 +19,7 @@
 //   CreateConversationDto,
 // } from '@/common/dto/message.dto';
 // import { AuthGuard } from '@thallesp/nestjs-better-auth';
-import { toChatItem, toPublicUser } from '@/common/utils/public-views';
+import { toChatItem, toPublicProperty, toPublicUser } from '@/common/utils/public-views';
 //
 // @Controller('chat')
 // @UseGuards(AuthGuard)
@@ -145,7 +145,11 @@ import {
   HttpStatus,
   HttpCode,
 } from '@nestjs/common';
+import { Conversation } from '@database/entities/message/conversation.entity';
+import { ChatViewers } from './chat-viewers';
 import { MessageService } from './message.service';
+import { callServers } from './call-relay';
+import { CallsService } from './calls.service';
 import { ConversationService } from './conversation.service';
 import {
   SendMessageDto,
@@ -159,6 +163,8 @@ export class ChatController {
   constructor(
     private messageService: MessageService,
     private conversationService: ConversationService,
+    private calls: CallsService,
+    private viewers: ChatViewers,
   ) {}
 
   @Post('conversations')
@@ -180,59 +186,51 @@ export class ChatController {
 
   @Get('conversations')
   async getUserConversations(@Request() req) {
-    const userId = req.user.id;
-    const conversations =
-      await this.conversationService.getUserConversations(userId);
-
-    const enrichedConversations = await Promise.all(
-      conversations.map(async (conv) => {
-        const otherParticipant =
-          conv.participantOneId === userId
-            ? conv.participantTwo
-            : conv.participantOne;
-        const unreadCount =
-          await this.messageService.getUnreadCountByConversation(
-            userId,
-            conv.id,
-          );
-        return {
-          ...conv,
-          // Participants' contact details/DOB/ban state stay private.
-          participantOne: toPublicUser(conv.participantOne),
-          participantTwo: toPublicUser(conv.participantTwo),
-          otherParticipant: toPublicUser(otherParticipant),
-          item: toChatItem(conv.item),
-          unreadCount,
-        };
-      }),
-    );
-
-    return enrichedConversations;
+    const userId: string = req.user.id;
+    const [own, alongside] = await Promise.all([this.conversationService.getUserConversations(userId), this.conversationService.readAlong(userId)]);
+    const views = await Promise.all([
+      ...own.map((c) => this.view(c, userId)),
+      ...alongside.map(async ({ conversation: c, agentId, agentName }) => ({
+        ...(await this.view(c, userId, agentId)),
+        readOnly: { agentName, tenantPaid: await this.conversationService.tenantPaid(c, agentId) },
+      })),
+    ]);
+    const when = (c: Pick<Conversation, 'lastMessageAt' | 'updatedAt'>) => new Date(c.lastMessageAt ?? c.updatedAt).getTime();
+    return views.sort((a, b) => when(b) - when(a));
   }
 
   @Get('conversations/:conversationId')
-  async getConversation(
-    @Request() req,
-    @Param('conversationId') conversationId: string,
-  ) {
-    const userId = req.user.id;
-    const conversation = await this.conversationService.findForParticipant(
-      conversationId,
-      userId,
-    );
+  async getConversation(@Request() req, @Param('conversationId') conversationId: string) {
+    const { conversation, readOnly } = await this.conversationService.findForReader(conversationId, req.user.id);
+    if (!readOnly) return this.view(conversation, req.user.id);
+    const along = await this.conversationService.readerOf(conversation);
+    return { ...(await this.view(conversation, req.user.id, along?.agentId)), readOnly: { agentName: along?.agentName ?? null, tenantPaid: !!along && (await this.conversationService.tenantPaid(conversation, along.agentId)) } };
+  }
 
-    const otherParticipant =
-      conversation.participantOneId === userId
-        ? conversation.participantTwo
-        : conversation.participantOne;
-
+  /** What one person sees of a chat. `side` is whose side of it they see: their own, or their agent's when reading along. */
+  private async view(c: Conversation, userId: string, side = userId) {
+    const reader = side === userId ? await this.conversationService.readerOf(c) : null;
     return {
-      ...conversation,
-      participantOne: toPublicUser(conversation.participantOne),
-      participantTwo: toPublicUser(conversation.participantTwo),
-      item: toChatItem(conversation.item),
-      otherParticipant: toPublicUser(otherParticipant),
+      ...c,
+      // Contact details, birthdays and the home's private parts stay with their owners.
+      participantOne: toPublicUser(c.participantOne),
+      participantTwo: toPublicUser(c.participantTwo),
+      otherParticipant: toPublicUser(c.participantOneId === side ? c.participantTwo : c.participantOne),
+      property: c.property && toPublicProperty(c.property),
+      item: toChatItem(c.item),
+      unreadCount: side === userId ? await this.messageService.getUnreadCountByConversation(userId, c.id) : 0,
+      viewing: this.viewers.of(c.id).filter((id) => id !== userId),
+      /** The landlord who can read this along. */
+      reader: reader && { id: reader.id, name: reader.name, tenantPaid: await this.conversationService.tenantPaid(c, reader.agentId), seenAt: await this.conversationService.readUpTo(c.id, reader.id) },
+      readOnly: null as { agentName: string | null; tenantPaid: boolean } | null,
     };
+  }
+
+  /** Whether to show the Call button. */
+  @Get('conversations/:conversationId/call')
+  async mayCall(@Request() req, @Param('conversationId') conversationId: string) {
+    const conversation = await this.conversationService.findForParticipant(conversationId, req.user.id);
+    return { can: !!callServers(req.user.id) && (await this.calls.allowed(conversation)) };
   }
 
   @Get('conversations/:conversationId/messages')
@@ -243,7 +241,7 @@ export class ChatController {
     @Query('limit') limit: number = 50,
   ) {
     const userId = req.user.id;
-    await this.conversationService.findForParticipant(conversationId, userId);
+    await this.conversationService.findForReader(conversationId, userId);
 
     const result = await this.messageService.findMessagesByConversation(
       conversationId,

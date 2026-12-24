@@ -10,6 +10,10 @@ import { Conversation } from '@database/entities/message/conversation.entity';
 import { CreateConversationDto } from '@/common/dto/message.dto';
 import { Property } from '@database/entities/property/property.entity';
 import { Booking, BookingStatus } from '@database/entities/booking/booking.entity';
+import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
+import { personName } from '@/common/utils/format';
+import { OwnTenantsService } from '@/modules/tenants/own-tenants.service';
+import { ChatReader } from './chat-reader.entity';
 import { AgentsService } from '@/modules/agents/agents.service';
 
 @Injectable()
@@ -21,8 +25,28 @@ export class ConversationService {
     private propertyRepository: Repository<Property>,
     @InjectRepository(Booking)
     private bookingRepository: Repository<Booking>,
+    @InjectRepository(ChatReader)
+    private readers: Repository<ChatReader>,
     private agents: AgentsService,
+    private identity: IdentityCheckService,
+    private ownTenants: OwnTenantsService,
   ) {}
+
+  /**
+   * Tenants finish their checks before they write to landlords and agents.
+   * Someone who has paid for the home can always reach whoever looks after it.
+   */
+  async assertMayWrite(userId: string, propertyId?: string | null): Promise<void> {
+    const { missing } = await this.identity.missing(userId);
+    if (!missing.length) return;
+    if (
+      propertyId &&
+      ((await this.bookingRepository.exists({ where: { userId, propertyId, status: BookingStatus.COMPLETED } })) ||
+        (await this.ownTenants.livesIn(userId, propertyId)))
+    )
+      return;
+    await this.identity.assertReady(userId, 'message landlords and agents');
+  }
 
   /**
    * On a home an agent looks after, the tenant talks to the agent, not the
@@ -48,7 +72,8 @@ export class ConversationService {
     const paid = await this.bookingRepository.exists({
       where: { userId: tenantId, propertyId, status: BookingStatus.COMPLETED },
     });
-    return paid ? null : { userId: agent.userId, name: agent.name };
+    if (paid || (await this.ownTenants.livesIn(tenantId, propertyId))) return null;
+    return { userId: agent.userId, name: agent.name };
   }
 
   /**
@@ -60,6 +85,7 @@ export class ConversationService {
     userId: string,
     data: CreateConversationDto,
   ): Promise<Conversation & { answeredBy: { id: string; name: string | null } | null }> {
+    await this.assertMayWrite(userId, data.propertyId);
     const agent = await this.agentAnswersInstead(data.propertyId, userId, data.participantTwoId);
     if (agent) {
       const tenantIsAsking = data.participantTwoId !== agent.userId && (await this.isLandlordOf(data.propertyId, data.participantTwoId));
@@ -133,6 +159,64 @@ export class ConversationService {
       throw new NotFoundException('Conversation not found');
     }
     return conversation;
+  }
+
+  // ─── A landlord reading their agent's chats ──────────────
+
+  /**
+   * On a home an agent looks after, its landlord can read what the agent and a
+   * tenant write, but not write there. Null when nobody reads this chat along.
+   */
+  async readerOf(c: Conversation): Promise<{ id: string; name: string | null; agentId: string; agentName: string | null } | null> {
+    if (!c.propertyId || c.itemId) return null;
+    const home = await this.propertyRepository.findOne({ where: { id: c.propertyId }, relations: ['landlord', 'landlord.user'] });
+    const landlord = home?.landlord?.user;
+    if (!landlord || this.isParticipant(c, landlord.id)) return null;
+    const agent = await this.agents.agentLookingAfter(c.propertyId);
+    if (!agent || !this.isParticipant(c, agent.userId)) return null;
+    return { id: landlord.id, name: personName(landlord), agentId: agent.userId, agentName: agent.name };
+  }
+
+  /** Whether the tenant in an agent's chat has paid, so the landlord can write to them too. */
+  tenantPaid(c: Conversation, agentId: string): Promise<boolean> {
+    const userId = c.participantOneId === agentId ? c.participantTwoId : c.participantOneId;
+    return this.bookingRepository.exists({ where: { userId, propertyId: c.propertyId!, status: BookingStatus.COMPLETED } });
+  }
+
+  async readUpTo(conversationId: string, userId: string): Promise<Date | null> {
+    return (await this.readers.findOneBy({ conversationId, userId }))?.seenAt ?? null;
+  }
+
+  async landlordRead(conversationId: string, userId: string): Promise<Date> {
+    const seenAt = new Date();
+    await this.readers.upsert({ conversationId, userId, seenAt }, ['conversationId', 'userId']);
+    return seenAt;
+  }
+
+  /** The chats a landlord can read along: their agents' with tenants, about homes those agents look after. */
+  async readAlong(landlordUserId: string): Promise<{ conversation: Conversation; agentId: string; agentName: string | null }[]> {
+    const theirs = await this.conversationRepository
+      .createQueryBuilder('c')
+      .innerJoinAndSelect('c.property', 'p')
+      .innerJoin('p.landlord', 'l')
+      .leftJoinAndSelect('c.participantOne', 'one')
+      .leftJoinAndSelect('c.participantTwo', 'two')
+      .where('l."userId" = :id AND c."itemId" IS NULL AND c."isActive" AND c."lastMessageAt" IS NOT NULL', { id: landlordUserId })
+      .andWhere('c."participantOneId" <> :id AND c."participantTwoId" <> :id')
+      .getMany();
+    const agents = new Map(await Promise.all([...new Set(theirs.map((c) => c.propertyId!))].map(async (id) => [id, await this.agents.agentLookingAfter(id)] as const)));
+    return theirs.flatMap((conversation) => {
+      const agent = agents.get(conversation.propertyId!);
+      return agent && this.isParticipant(conversation, agent.userId) ? [{ conversation, agentId: agent.userId, agentName: agent.name }] : [];
+    });
+  }
+
+  /** For someone in the chat, or the landlord reading it along. */
+  async findForReader(id: string, userId: string): Promise<{ conversation: Conversation; readOnly: boolean }> {
+    const conversation = await this.findById(id);
+    if (this.isParticipant(conversation, userId)) return { conversation, readOnly: false };
+    if ((await this.readerOf(conversation))?.id === userId) return { conversation, readOnly: true };
+    throw new ForbiddenException('You are not part of this conversation');
   }
 
   isParticipant(conversation: Conversation, userId: string): boolean {

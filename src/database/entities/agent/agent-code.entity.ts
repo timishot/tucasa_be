@@ -7,8 +7,8 @@ import {
 } from 'typeorm';
 
 /**
- * A one-use code an admin gives someone they've hired as a TuCasa agent.
- * Entering it while applying skips the approval queue.
+ * A code staff give people they'd like to apply as TuCasa agents.
+ * It says who sent them. Every application is still reviewed.
  */
 @Entity('agent_code')
 export class AgentCode {
@@ -28,6 +28,26 @@ export class AgentCode {
   @Column({ type: 'timestamptz', nullable: true })
   expiresAt: Date | null;
 
+  /** How many people may apply with it, and how many have. */
+  @Column({ type: 'int', default: 1 })
+  maxUses: number;
+
+  @Column({ type: 'int', default: 0 })
+  uses: number;
+
+  /** Staff turned it off. */
+  @Column({ type: 'timestamptz', nullable: true })
+  offAt: Date | null;
+
+  /** Who we emailed it to. */
+  @Column({ type: 'varchar', length: 254, nullable: true })
+  email: string | null;
+
+  /** The areas they were invited to cover. */
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  areas: string | null;
+
+  /** The last person who used it. */
   @Column({ type: 'uuid', nullable: true })
   usedById: string | null;
 

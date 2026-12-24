@@ -1,6 +1,10 @@
 // common/dto/space-overview.dto.ts
 import {
+  ArrayMaxSize,
   IsEnum,
+  IsIn,
+  MaxLength,
+  ValidateNested,
   IsOptional,
   IsNumber,
   IsBoolean,
@@ -10,6 +14,8 @@ import {
   Min,
   Max,
 } from 'class-validator';
+import { RoomDto } from './room.dto';
+import type { Furnishing } from '@entities/property/space-overview.entity';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { HousemateGender } from '@entities/property/space-overview.entity';
 import { Type } from 'class-transformer';
@@ -77,6 +83,22 @@ export class CreateSpaceOverviewDto {
   @IsArray()
   @IsString({ each: true })
   bedroomFeatures?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  floor?: string;
+
+  @IsOptional()
+  @IsIn(['no', 'partly', 'fully'])
+  furnishing?: Furnishing;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(40)
+  @ValidateNested({ each: true })
+  @Type(() => RoomDto)
+  rooms?: RoomDto[];
 }
 
 export class UpdateSpaceOverviewDto {
@@ -123,6 +145,22 @@ export class UpdateSpaceOverviewDto {
   @IsArray()
   @IsString({ each: true })
   bedroomFeatures?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  floor?: string;
+
+  @IsOptional()
+  @IsIn(['no', 'partly', 'fully'])
+  furnishing?: Furnishing;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(40)
+  @ValidateNested({ each: true })
+  @Type(() => RoomDto)
+  rooms?: RoomDto[];
 }
 
 export class SpaceOverviewResponseDto {

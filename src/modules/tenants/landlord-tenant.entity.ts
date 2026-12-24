@@ -1,5 +1,15 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
+/** A tenancy agreement, ID or receipt, in the private store. */
+export interface TenantFile {
+  id: string;
+  key: string;
+  name: string;
+  type: string;
+  bytes: number;
+  at: string;
+}
+
 /** A tenant the landlord found themselves and added to TuCasa by hand. Tenants who booked on TuCasa come from their bookings. */
 @Entity('landlord_tenant')
 @Index(['landlordUserId'])
@@ -48,6 +58,14 @@ export class LandlordTenant {
   /** Set when the landlord marks them as moved out. */
   @Column({ type: 'date', nullable: true })
   movedOutOn: string | null;
+
+  /** Papers the landlord keeps about them. Only the landlord can open these. */
+  @Column({ type: 'jsonb', default: [] })
+  files: TenantFile[];
+
+  /** When we emailed them an invite to TuCasa. */
+  @Column({ type: 'timestamptz', nullable: true })
+  invitedAt: Date | null;
 
   @CreateDateColumn()
   createdAt: Date;

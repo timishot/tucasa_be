@@ -337,6 +337,10 @@
 
 // common/dto/booking.dto.ts
 import {
+  ArrayMinSize,
+  IsIn,
+  ArrayMaxSize,
+  MaxLength,
   IsEnum,
   IsOptional,
   IsString,
@@ -350,7 +354,33 @@ import {
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { BookingStatus } from '@entities/booking/booking.entity';
+import { ASK_AGAIN_WHY, type AskAgainWhy, type AskedDocument, BookingStatus } from '@entities/booking/booking.entity';
+
+/** A file the tenant has uploaded for one of the documents a home asks for. */
+export class SentFileDto {
+  @ApiProperty()
+  @IsString()
+  @MaxLength(500)
+  url: string;
+
+  @ApiPropertyOptional({ example: 'nin-slip.pdf' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  fileName?: string;
+}
+
+export class SentDocumentDto extends SentFileDto {
+  @ApiProperty({ example: 'Proof of identity' })
+  @IsString()
+  @MaxLength(100)
+  name: string;
+
+  @ApiProperty()
+  @IsString()
+  @MaxLength(60)
+  type: string;
+}
 
 export class CreateBookingDto {
   @ApiProperty()
@@ -373,14 +403,49 @@ export class CreateBookingDto {
   @IsString()
   specialRequests?: string;
 
-  @ApiPropertyOptional({ type: 'array', items: { type: 'object' } })
+  @ApiPropertyOptional({ type: () => [SentDocumentDto] })
   @IsOptional()
   @IsArray()
-  documents?: Array<{
-    name: string;
-    type: string;
-    url: string;
-  }>;
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => SentDocumentDto)
+  documents?: SentDocumentDto[];
+}
+
+export class AskAgainDto {
+  @ApiProperty({ enum: ASK_AGAIN_WHY, isArray: true })
+  @IsArray()
+  @ArrayMinSize(1, { message: "Pick what's wrong with it" })
+  @IsIn(ASK_AGAIN_WHY, { each: true })
+  why: AskAgainWhy[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+/** Documents a tenant can be asked for, by kind. */
+export const DOCUMENT_NAMES: Record<string, string> = {
+  id: 'Proof of identity',
+  employment: 'Proof of what you do',
+  income: 'Proof of income',
+  enrollment: 'Proof of enrollment',
+  reference: 'Letter from your last landlord',
+  guarantor: 'Guarantor form',
+};
+
+export class AskForDocumentDto {
+  @ApiProperty({ enum: Object.keys(DOCUMENT_NAMES) })
+  @IsIn(Object.keys(DOCUMENT_NAMES), { message: 'Pick which document you need' })
+  type: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
 }
 
 export class UpdateBookingStatusDto {
@@ -415,9 +480,14 @@ export class PropertyBriefDto {
   @ApiProperty() state: string;
   @ApiProperty() country: string;
   @ApiPropertyOptional() price: string;
+  /** Months in one paid stay. */
+  @ApiPropertyOptional() period?: number;
   @ApiPropertyOptional() currency: string;
   @ApiPropertyOptional() propertyType: string;
   @ApiPropertyOptional() listingType: string;
+  @ApiPropertyOptional() title?: string | null;
+  /** The flat or room number, once it's paid for. */
+  @ApiPropertyOptional() flat?: string | null;
   @ApiPropertyOptional() status?: string;
   @ApiPropertyOptional({ type: () => PropertyMediaDto })
   @ValidateNested()
@@ -431,11 +501,23 @@ export class UserBriefDto {
   @ApiProperty() lastName: string;
   @ApiProperty() email: string;
   @ApiPropertyOptional() phoneNumber?: string;
+  /** TuCasa has checked this tenant's ID. */
+  @ApiPropertyOptional() idChecked?: boolean;
+  /** What they do, in their own words. */
+  @ApiPropertyOptional() occupation?: string | null;
+  @ApiPropertyOptional() image?: string | null;
+  @ApiPropertyOptional() joinedAt?: Date;
 }
 
 export class BookingResponseDto {
   @ApiPropertyOptional() approvedUntil?: Date | null;
+  /** Another year in the same home: the booking for the year before. */
+  @ApiPropertyOptional() renewedFromId?: string | null;
   @ApiPropertyOptional() undone?: boolean;
+  @ApiPropertyOptional({ description: 'Someone else paid for the home first' }) paidByAnother?: boolean;
+  @ApiPropertyOptional({ description: 'Landlord and agent only: who paid first, and when' }) paidBy?: { name: string | null; at: Date | null } | null;
+  @ApiPropertyOptional({ description: 'Asked for, not sent yet' }) documentsAsked?: AskedDocument[];
+  @ApiPropertyOptional({ description: 'Why the tenant passed after seeing it' }) passReason?: string | null;
 
   /** Everyone but the tenant: what an agent takes from the landlord's rent, if one does. */
   @ApiPropertyOptional()

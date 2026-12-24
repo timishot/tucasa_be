@@ -2,7 +2,6 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -17,6 +16,7 @@ import { Role as ROLE } from '@/common/enums/role.enum';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { Users } from '@/database/entities';
 import {
+  AgentChecksDto,
   AgentListQueryDto,
   AgentRequestListQueryDto,
   AgentBookingsQueryDto,
@@ -24,8 +24,6 @@ import {
   MarkCommissionPaidDto,
   PayoutDetailsDto,
   ApplyAgentDto,
-  CreateAgentCodeDto,
-  RejectAgentDto,
   AssignmentListQueryDto,
   AssignRequestDto,
   CreateAgentRequestDto,
@@ -36,12 +34,17 @@ import {
   UpdateAssignmentDto,
   UpdateAgentDto,
 } from '@/common/dto/agent.dto';
+import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 import { AgentsService } from './agents.service';
+import { StaffCan } from '@/modules/staff/staff-can';
 
 @ApiTags('Agents')
 @Controller('agents')
 export class AgentsController {
-  constructor(private readonly agents: AgentsService) {}
+  constructor(
+    private readonly agents: AgentsService,
+    private readonly identity: IdentityCheckService,
+  ) {}
 
   @Get()
   @Roles([ROLE.ADMIN])
@@ -51,6 +54,7 @@ export class AgentsController {
   }
 
   @Post()
+  @StaffCan('agents', { item: 'agent', did: ({ body }) => `Added ${body.name ?? body.email ?? 'an agent'} as a TuCasa agent` })
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Make an existing account a TuCasa agent (Admin only)' })
   create(@Body() dto: CreateTucasaAgentDto, @CurrentUser() user: Users) {
@@ -78,11 +82,20 @@ export class AgentsController {
     return this.agents.myProperty(user.id, id);
   }
 
+  @Patch('me/properties/:id/checks')
+  @Roles([ROLE.AGENT])
+  @ApiOperation({ summary: "Tick off the agent's checklist for a home" })
+  tick(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AgentChecksDto, @CurrentUser() user: Users) {
+    return this.agents.tick(user.id, id, dto);
+  }
+
   @Get('me/bookings')
   @Roles([ROLE.AGENT])
   @ApiOperation({ summary: 'Bookings the signed-in agent may handle' })
-  myBookings(@CurrentUser() user: Users, @Query() query: AgentBookingsQueryDto) {
-    return this.agents.myBookings(user.id, query.status);
+  async myBookings(@CurrentUser() user: Users, @Query() query: AgentBookingsQueryDto) {
+    const bookings = await this.agents.myBookings(user.id, query.status);
+    const checked = await this.identity.checkedAmong(bookings.flatMap((b) => (b.tenant ? [b.tenant.id] : [])));
+    return bookings.map((b) => ({ ...b, tenantIdChecked: !!b.tenant && checked.has(b.tenant.id) }));
   }
 
   @Get('me/earnings')
@@ -114,28 +127,11 @@ export class AgentsController {
   }
 
   @Patch(':id')
+  @StaffCan('agents', { item: 'agent', did: ({ name, body }) => ({ suspended: `Paused ${name} as an agent`, active: `Let ${name} work as an agent again` })[body.status as string] ?? `Changed ${name}'s agent account` })
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Update or suspend an agent (Admin only)' })
   update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateAgentDto) {
     return this.agents.updateAgent(id, dto);
-  }
-
-  @Post(':id/approve')
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({ summary: 'Approve a TuCasa agent application (Admin only)' })
-  approve(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
-    return this.agents.approveApplication(id, user.id);
-  }
-
-  @Post(':id/reject')
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({ summary: 'Reject a TuCasa agent application (Admin only)' })
-  reject(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: RejectAgentDto,
-    @CurrentUser() user: Users,
-  ) {
-    return this.agents.rejectApplication(id, user.id, dto.reason);
   }
 }
 
@@ -152,6 +148,7 @@ export class AgentCommissionsController {
   }
 
   @Post(':id/paid')
+  @StaffCan('money', { item: 'allocation', did: ({ name }) => `Recorded a commission as paid to ${name}` })
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Record that an agent was paid their commission (Admin only)' })
   markPaid(
@@ -160,33 +157,6 @@ export class AgentCommissionsController {
     @CurrentUser() user: Users,
   ) {
     return this.agents.markCommissionPaid(id, user.id, dto);
-  }
-}
-
-@ApiTags('Agents')
-@Controller('agent-codes')
-export class AgentCodesController {
-  constructor(private readonly agents: AgentsService) {}
-
-  @Get()
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({ summary: 'TuCasa agent codes (Admin only)' })
-  list() {
-    return this.agents.listCodes();
-  }
-
-  @Post()
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({ summary: 'Make a one-use TuCasa agent code (Admin only)' })
-  create(@Body() dto: CreateAgentCodeDto, @CurrentUser() user: Users) {
-    return this.agents.createCode(user.id, dto);
-  }
-
-  @Delete(':id')
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({ summary: 'Delete an unused code (Admin only)' })
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.agents.deleteCode(id);
   }
 }
 
@@ -210,6 +180,7 @@ export class AgentAssignmentsController {
   }
 
   @Post()
+  @StaffCan('agents', { item: 'landlord', param: 'landlordId', did: ({ name }) => `Gave ${name} an agent` })
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Assign a TuCasa agent to a landlord (Admin only)' })
   create(@Body() dto: CreateAssignmentDto, @CurrentUser() user: Users) {
@@ -263,6 +234,7 @@ export class AgentAssignmentsController {
   }
 
   @Post(':id/end')
+  @StaffCan('agents', { item: 'assignment', did: ({ name }) => `Ended an agent's work for ${name}` })
   @Roles([ROLE.ADMIN, ROLE.LANDLORD])
   @ApiOperation({ summary: 'End an assignment (Admin, or the landlord)' })
   end(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
@@ -297,6 +269,7 @@ export class AgentRequestsController {
   }
 
   @Post(':id/assign')
+  @StaffCan('agents', { item: 'agent_request', did: ({ name }) => `Gave an agent to ${name}, who asked for one` })
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Answer a request with a TuCasa agent (Admin only)' })
   assign(
@@ -308,6 +281,7 @@ export class AgentRequestsController {
   }
 
   @Post(':id/decline')
+  @StaffCan('agents', { item: 'agent_request', did: ({ name }) => `Turned down ${name}'s request for an agent`, why: 'reason' })
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Decline a request (Admin only)' })
   decline(

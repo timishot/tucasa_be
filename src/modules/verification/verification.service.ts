@@ -137,14 +137,16 @@ import { Repository } from 'typeorm';
 
 import {
   SubmitIdentityVerificationDto,
-  SubmitPhoneVerificationDto,
 } from '@/common/dto/landlord-verification.dto';
 import {
   LandlordVerification,
   VerificationStatus,
 } from '@entities/landlord/landlord-verification.entity';
-import { Landlord } from '@entities/landlord/landlord.entity';
-import { TwilioService } from '@/modules/twilio/twilio.service';
+import { Landlord, LandlordType } from '@entities/landlord/landlord.entity';
+import { NotificationsService } from '@/modules/notifications/notifications.service';
+import { randomUUID } from 'crypto';
+import { idFileType, type UploadedDocument } from '@/common/utils/file-type';
+import { MinioService, PRIVATE_FILE } from '@/modules/minio/minio.service';
 
 @Injectable()
 export class VerificationService {
@@ -155,41 +157,9 @@ export class VerificationService {
     private readonly verificationRepo: Repository<LandlordVerification>,
     @InjectRepository(Landlord)
     private readonly landlordRepo: Repository<Landlord>,
-    private readonly twilioService: TwilioService,
+    private readonly files: MinioService,
+    private readonly notifications: NotificationsService,
   ) {}
-
-  /**
-   * The phone number being verified is always the one on the landlord
-   * profile, never a number sent by the client.
-   */
-  private async getLandlordPhone(landlordId: string): Promise<string> {
-    const landlord = await this.landlordRepo.findOne({
-      where: { id: landlordId },
-    });
-    if (!landlord) {
-      throw new NotFoundException(`Landlord with ID ${landlordId} not found`);
-    }
-    if (!landlord.phoneNumber) {
-      throw new BadRequestException(
-        'Add a phone number to your landlord profile before verifying it',
-      );
-    }
-    return landlord.phoneNumber;
-  }
-
-  /** Send a one-time code to the landlord's phone (Twilio Verify). */
-  async requestPhoneVerification(landlordId: string) {
-    const phoneNumber = await this.getLandlordPhone(landlordId);
-    try {
-      await this.twilioService.sendOTP(phoneNumber);
-    } catch (err) {
-      this.logger.error(`Sending OTP failed: ${err.message}`);
-      throw new ServiceUnavailableException(
-        'Could not send a verification code. Please try again later.',
-      );
-    }
-    return { sent: true };
-  }
 
   // ─── Existing user-facing methods ─────────────────────────
 
@@ -213,59 +183,33 @@ export class VerificationService {
     });
   }
 
-  async submitPhoneVerification(
-    landlordId: string,
-    dto: SubmitPhoneVerificationDto,
-  ) {
-    if (!dto.code) {
-      throw new BadRequestException('Verification code is required');
-    }
-    const phoneNumber = await this.getLandlordPhone(landlordId);
-
-    // Only mark the phone verified when Twilio confirms the code.
-    let approved = false;
-    try {
-      const result = await this.twilioService.verifyOTP(phoneNumber, dto.code);
-      approved = result.status === 'approved';
-    } catch (err) {
-      this.logger.warn(`OTP check failed: ${err.message}`);
-      // Twilio answers 404 for an expired/used code; treat as not approved.
-      if (err?.status && err.status !== 404) {
-        throw new ServiceUnavailableException(
-          'Could not check the verification code. Please try again later.',
-        );
-      }
-    }
-    if (!approved) {
-      throw new BadRequestException('Invalid or expired verification code');
-    }
-
-    let verification = await this.findByLandlordId(landlordId);
-    if (!verification) {
-      verification = await this.create(landlordId);
-    }
-
-    verification.phoneVerificationStatus = VerificationStatus.VERIFIED;
-    verification.phoneVerifiedAt = new Date();
-
-    return this.verificationRepo.save(verification);
-  }
-
   async submitIdentityVerification(
     landlordId: string,
     dto: SubmitIdentityVerificationDto,
+    file?: UploadedDocument,
   ) {
+    if (!file?.buffer?.length) throw new BadRequestException('Add a photo of your ID');
+    const kind = idFileType(file.buffer);
+    if (!kind) throw new BadRequestException('Use a JPG, PNG or PDF');
+
     let verification = await this.findByLandlordId(landlordId);
     if (!verification) {
       verification = await this.create(landlordId);
     }
 
+    // IDs live in the private store; staff open them through short-lived links.
+    const key = `landlord-id/${landlordId}/${randomUUID()}.${kind.ext}`;
+    await this.files.putPrivate(key, file.buffer, kind.type);
+    const replaced = verification.identityDocumentUrl;
+
     verification.identityVerificationStatus = VerificationStatus.PENDING;
     verification.identityDocumentType = dto.documentType;
-    verification.identityDocumentUrl = dto.documentUrl;
+    verification.identityDocumentUrl = `${PRIVATE_FILE}${key}`;
     verification.rejectionReason = null;
+    await this.verificationRepo.save(verification);
 
-    return this.verificationRepo.save(verification);
+    if (replaced?.startsWith(PRIVATE_FILE)) await this.files.removePrivate([replaced.slice(PRIVATE_FILE.length)]);
+    return this.getVerificationStatus(landlordId);
   }
 
   // ─── Admin approve / reject ───────────────────────────────
@@ -279,7 +223,9 @@ export class VerificationService {
     verification.identityVerifiedBy = adminId ?? null;
     verification.rejectionReason = null;
 
-    return this.verificationRepo.save(verification);
+    const saved = await this.verificationRepo.save(verification);
+    await this.tellLandlord(landlordId, 'id', 'We checked your ID, and it passed.', 'See your details');
+    return saved;
   }
 
   async rejectIdentity(
@@ -294,7 +240,53 @@ export class VerificationService {
     verification.rejectionReason = reason;
     verification.identityVerifiedBy = adminId ?? null;
 
-    return this.verificationRepo.save(verification);
+    const saved = await this.verificationRepo.save(verification);
+    await this.tellLandlord(landlordId, 'id', `We couldn't accept your ID: ${reason} Send a new photo or scan.`, 'Send it again');
+    return saved;
+  }
+
+  // ─── An agency's CAC certificate ───────────────────────────
+
+  async sendCertificate(landlordId: string, file?: UploadedDocument) {
+    const landlord = await this.landlordRepo.findOne({ where: { id: landlordId } });
+    if (landlord?.type !== LandlordType.AGENCY) throw new BadRequestException('Only agencies send a CAC certificate');
+    if (!landlord.cacNumber) throw new BadRequestException({ code: 'BUSINESS_NEEDED', message: 'Add your business details first' });
+    const kind = file?.buffer?.length ? idFileType(file.buffer) : null;
+    if (!file?.buffer?.length) throw new BadRequestException('Add your CAC certificate');
+    if (!kind) throw new BadRequestException('Use a JPG, PNG or PDF');
+    const verification = (await this.findByLandlordId(landlordId)) ?? (await this.create(landlordId));
+    if (verification.cacStatus === 'verified') throw new BadRequestException('Your certificate is already checked');
+
+    const key = `landlord-cac/${landlordId}/${randomUUID()}.${kind.ext}`;
+    await this.files.putPrivate(key, file.buffer, kind.type);
+    const replaced = verification.cacDocumentKey;
+    await this.verificationRepo.update(verification.id, { cacStatus: 'pending', cacDocumentKey: key, cacReason: null, cacDecidedAt: null, cacDecidedBy: null });
+    if (replaced) await this.files.removePrivate([replaced]);
+    return this.getVerificationStatus(landlordId);
+  }
+
+  async decideCertificate(landlordId: string, yes: boolean, staffId: string, reason?: string) {
+    if (!yes && !reason?.trim()) throw new BadRequestException('Say why, so they know what to send');
+    const verification = await this.findByLandlordId(landlordId);
+    if (!verification) throw new NotFoundException('Verification not found');
+    const done = await this.verificationRepo.update(
+      { id: verification.id, cacStatus: 'pending' },
+      { cacStatus: yes ? 'verified' : 'rejected', cacReason: yes ? null : reason!.trim(), cacDecidedAt: new Date(), cacDecidedBy: staffId },
+    );
+    if (!done.affected) throw new BadRequestException('There is no certificate waiting to be checked');
+    await this.tellLandlord(
+      landlordId,
+      'cac',
+      yes ? 'We checked your CAC certificate. Your business details are confirmed.' : `We couldn't accept your CAC certificate: ${reason!.trim()} Send it again.`,
+      yes ? 'See your details' : 'Send it again',
+    );
+    return this.findOneForAdmin(landlordId);
+  }
+
+  private async tellLandlord(landlordId: string, what: 'id' | 'cac', text: string, label: string) {
+    const landlord = await this.landlordRepo.findOne({ where: { id: landlordId }, select: { id: true, userId: true } });
+    if (!landlord) return;
+    await this.notifications.tell(landlord.userId, { key: `check:${what}:${Date.now()}`, text, link: { label, href: '/landlord/profile/edit?section=documents' }, hosts: true });
   }
 
   // ─── User-facing status ───────────────────────────────────
@@ -306,22 +298,29 @@ export class VerificationService {
       where: { id: landlordId },
       relations: ['user'],
     });
+    const phoneNumber = landlord?.user?.phoneNumber || landlord?.phoneNumber || null;
+    const agency = landlord?.type === LandlordType.AGENCY;
 
     if (!verification) {
       return {
         emailVerified: landlord?.user?.emailVerified || false,
-        phoneVerified: false,
+        phoneVerified: !!landlord?.user?.phoneNumberVerified,
+        phoneNumber,
         identityVerified: false,
         identityState: 'none',
         identityDocumentType: null,
         identityRejectionReason: null,
+        /** An agency's CAC certificate. Null for a private landlord. */
+        certificate: agency ? { state: 'none', reason: null } : null,
       };
     }
 
     return {
       emailVerified: landlord?.user?.emailVerified || false,
+      // Checked on the account, or on the landlord profile before accounts kept a number.
       phoneVerified:
-        verification.phoneVerificationStatus === VerificationStatus.VERIFIED,
+        !!landlord?.user?.phoneNumberVerified || verification.phoneVerificationStatus === VerificationStatus.VERIFIED,
+      phoneNumber,
       identityVerified:
         verification.identityVerificationStatus ===
         VerificationStatus.VERIFIED,
@@ -336,6 +335,7 @@ export class VerificationService {
       identityDocumentType: verification.identityDocumentUrl ? verification.identityDocumentType : null,
       identityRejectionReason:
         verification.identityVerificationStatus === VerificationStatus.REJECTED ? verification.rejectionReason : null,
+      certificate: agency ? { state: verification.cacStatus, reason: verification.cacStatus === 'rejected' ? verification.cacReason : null } : null,
     };
   }
 
@@ -378,7 +378,7 @@ export class VerificationService {
     const [rows, total] = await qb.getManyAndCount();
 
     return {
-      data: rows.map((v) => this.mapToAdminDto(v)),
+      data: await Promise.all(rows.map((v) => this.mapToAdminDto(v))),
       total,
       page,
       limit,
@@ -423,7 +423,12 @@ export class VerificationService {
 
   // ─── DTO mapper ───────────────────────────────────────────
 
-  private mapToAdminDto(v: LandlordVerification) {
+  /** IDs sent before the private store was added still have an ordinary address. */
+  private async openableUrl(stored: string | null) {
+    return stored?.startsWith(PRIVATE_FILE) ? this.files.privateLink(stored.slice(PRIVATE_FILE.length)) : stored;
+  }
+
+  private async mapToAdminDto(v: LandlordVerification) {
     const landlord = v.landlord;
     const user = landlord?.user;
 
@@ -436,10 +441,15 @@ export class VerificationService {
 
       identityVerificationStatus: v.identityVerificationStatus,
       identityDocumentType: v.identityDocumentType,
-      identityDocumentUrl: v.identityDocumentUrl,
+      identityDocumentUrl: await this.openableUrl(v.identityDocumentUrl),
       identityVerifiedAt: v.identityVerifiedAt,
       identityVerifiedBy: v.identityVerifiedBy,
       rejectionReason: v.rejectionReason,
+
+      certificate:
+        landlord?.type === LandlordType.AGENCY
+          ? { state: v.cacStatus, reason: v.cacReason, decidedAt: v.cacDecidedAt, url: v.cacDocumentKey ? await this.files.privateLink(v.cacDocumentKey) : null }
+          : null,
 
       createdAt: v.createdAt,
       updatedAt: v.updatedAt,
@@ -451,6 +461,12 @@ export class VerificationService {
           type: landlord.type,
           status: landlord.status,
           country: landlord.country,
+          businessName: landlord.businessName,
+          cacNumber: landlord.cacNumber,
+          businessRole: landlord.businessRole,
+          officeAddress: landlord.officeAddress,
+          homesRange: landlord.homesRange,
+          areas: landlord.areas,
           phoneNumber: landlord.phoneNumber,
           verifiedAt: landlord.verifiedAt,
           user: user

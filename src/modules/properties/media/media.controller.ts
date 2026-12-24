@@ -1,4 +1,5 @@
 // modules/properties/media/media.controller.ts
+import { StaffCan } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -26,13 +27,14 @@ import {
 } from '@/common/dto/media.dto';
 
 @ApiTags('Media')
+@StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
 @Controller('properties/:propertyId/media')
 export class MediaController {
   constructor(private readonly mediaService: MediaService) {}
 
   @Post()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Create media for a property' })
   @ApiResponse({
     status: 201,
@@ -76,7 +78,7 @@ export class MediaController {
 
   @Put()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Update media (creates if not exists)' })
   @ApiResponse({
     status: 200,
@@ -92,7 +94,7 @@ export class MediaController {
 
   @Post('images')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Add image to property' })
   @ApiResponse({
     status: 200,
@@ -108,7 +110,7 @@ export class MediaController {
 
   @Delete('images')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Remove image from property' })
   @ApiResponse({ status: 204, description: 'Image removed successfully' })
@@ -122,7 +124,7 @@ export class MediaController {
 
   @Post('youtube')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Add YouTube video URL' })
   @ApiResponse({
     status: 200,
@@ -138,7 +140,7 @@ export class MediaController {
 
   @Delete('youtube')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Remove YouTube video URL' })
   @ApiResponse({ status: 204, description: 'YouTube URL removed successfully' })
@@ -149,7 +151,7 @@ export class MediaController {
 
   @Post('video')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Add video URL' })
   @ApiResponse({
     status: 200,
@@ -165,7 +167,7 @@ export class MediaController {
 
   @Delete('video')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Remove video URL' })
   @ApiResponse({ status: 204, description: 'Video URL removed successfully' })
@@ -176,7 +178,7 @@ export class MediaController {
 
   @Delete()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete all media' })
   @ApiResponse({ status: 204, description: 'Media deleted successfully' })

@@ -4,27 +4,27 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Booking } from '@entities/booking/booking.entity';
 import { PaymentAllocation } from '@entities/payments';
 import { DatabaseModule } from '@/database/database.module';
+import { IdentityCheckModule } from '@/modules/identity-check/identity-check.module';
 import { MailModule } from '@/modules/mail/mail.module';
 import { PaystackModule } from '@/modules/providers/paystack/paystack.module';
 import {
   AgentAssignmentsController,
-  AgentCodesController,
   AgentCommissionsController,
   AgentRequestsController,
   AgentsController,
 } from './agents.controller';
 import { AgentsService } from './agents.service';
+import { HomePeopleService } from './home-people.service';
 
 @Module({
-  imports: [DatabaseModule, MailModule, PaystackModule, TypeOrmModule.forFeature([Booking, PaymentAllocation])],
+  imports: [DatabaseModule, IdentityCheckModule, MailModule, PaystackModule, TypeOrmModule.forFeature([Booking, PaymentAllocation])],
   controllers: [
     AgentsController,
     AgentAssignmentsController,
-    AgentCodesController,
-    AgentCommissionsController,
+      AgentCommissionsController,
     AgentRequestsController,
   ],
-  providers: [AgentsService],
-  exports: [AgentsService],
+  providers: [AgentsService, HomePeopleService],
+  exports: [AgentsService, HomePeopleService],
 })
 export class AgentsModule {}

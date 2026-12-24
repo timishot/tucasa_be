@@ -1,5 +1,6 @@
 // common/dto/agent.dto.ts
-import { IsArray, IsBoolean, IsEmail, IsEnum, IsOptional, IsString, IsUUID, Max, Min, IsNumber, MaxLength, Matches, ValidateNested, ValidateIf, IsIn,
+import {
+  ArrayMaxSize, IsArray, IsBoolean, IsEmail, IsEnum, IsOptional, IsString, IsUUID, Max, Min, IsNumber, MaxLength, Matches, ValidateNested, ValidateIf, IsIn,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -83,6 +84,14 @@ export class CreateAgentRequestDto {
 
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(200)
   areas?: string;
+
+  @ApiPropertyOptional({ type: [String], description: 'Omit for all properties' })
+  @IsOptional() @IsArray() @ArrayMaxSize(200) @IsUUID('all', { each: true })
+  propertyIds?: string[];
+
+  @ApiPropertyOptional({ description: 'Also the homes they list later in the same areas' })
+  @IsOptional() @IsBoolean()
+  forNewHomes?: boolean;
 }
 
 export class AgentRequestListQueryDto {
@@ -119,6 +128,10 @@ export class InviteAgentDto {
   @ApiPropertyOptional({ type: [String], description: 'Omit for all properties' })
   @IsOptional() @IsArray() @IsUUID('all', { each: true })
   propertyIds?: string[];
+
+  @ApiPropertyOptional({ description: 'The landlord checks new homes and changes before TuCasa does' })
+  @IsOptional() @IsBoolean()
+  checksListings?: boolean;
 }
 
 /** Landlord: change what an agent may do (and a personal agent's share). */
@@ -134,6 +147,10 @@ export class UpdateAssignmentDto {
   @ApiPropertyOptional({ type: [String], description: 'Empty or omitted for all properties' })
   @IsOptional() @IsArray() @IsUUID('all', { each: true })
   propertyIds?: string[];
+
+  @ApiPropertyOptional({ description: 'The landlord checks new homes and changes before TuCasa does' })
+  @IsOptional() @IsBoolean()
+  checksListings?: boolean;
 }
 
 /** Anyone signing up as an agent during onboarding. */
@@ -160,25 +177,9 @@ export class ApplyAgentDto {
   @IsOptional() @IsString() @MaxLength(1000)
   idDocumentUrl?: string;
 
-  @ApiPropertyOptional({ description: 'Code from TuCasa; skips the approval queue' })
+  @ApiPropertyOptional({ description: 'Invite code from TuCasa' })
   @IsOptional() @IsString() @MaxLength(32)
   code?: string;
-}
-
-export class RejectAgentDto {
-  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000)
-  reason?: string;
-}
-
-/** Admin: make a one-use code for someone hired as a TuCasa agent. */
-export class CreateAgentCodeDto {
-  @ApiPropertyOptional({ example: 'Ada, Lekki caretaker' })
-  @IsOptional() @IsString() @MaxLength(120)
-  note?: string;
-
-  @ApiPropertyOptional({ example: 14, description: 'Omit for no expiry' })
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 0 }) @Min(1) @Max(90)
-  expiresInDays?: number;
 }
 
 export class AgentBookingsQueryDto {
@@ -211,4 +212,11 @@ export class MarkCommissionPaidDto {
 
 export class CommissionListQueryDto {
   @IsOptional() @IsEnum(AllocationStatus) status?: AllocationStatus;
+}
+
+/** The agent's own checklist for a home: send only what changed. */
+export class AgentChecksDto {
+  @IsOptional() @IsBoolean() photos?: boolean;
+  @IsOptional() @IsBoolean() meter?: boolean;
+  @IsOptional() @IsBoolean() keys?: boolean;
 }

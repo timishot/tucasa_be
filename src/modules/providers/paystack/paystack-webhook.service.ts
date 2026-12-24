@@ -1,4 +1,5 @@
 import { PayoutsService } from '@/modules/payouts/payouts.service';
+import { CautionService } from '@/modules/refunds/caution.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -16,6 +17,13 @@ import {
 import { PaymentsService } from '@/modules/payments/payments.service';
 import { VIEWING_REF_PREFIX, ViewingsService } from '@/modules/viewings/viewings.service';
 
+interface RefundMessage {
+  id?: string | number;
+  amount?: string | number;
+  transaction?: string | number | { id?: string | number; reference?: string };
+  transaction_reference?: string;
+}
+
 @Injectable()
 export class PaystackWebhookService {
   private readonly logger = new Logger(PaystackWebhookService.name);
@@ -27,6 +35,7 @@ export class PaystackWebhookService {
     private readonly paymentRepo: Repository<Payment>,
     private readonly paymentsService: PaymentsService,
     private readonly refunds: RefundsService,
+    private readonly caution: CautionService,
     private readonly payouts: PayoutsService,
     private readonly viewings: ViewingsService,
     private readonly config: ConfigService,
@@ -134,18 +143,11 @@ export class PaystackWebhookService {
         // In PaystackWebhookService.processEvent, add cases:
         case 'refund.processed': {
           const refundData = payload.data;
-          const transactionId = String(
-            refundData.transaction?.id || refundData.transaction,
-          );
-
-          this.logger.log(`Refund processed for transaction ${transactionId}`);
-
-          // Find the payment by paystackReference
-          const payment = await this.paymentRepo.findOne({
-            where: { paystackReference: transactionId },
-          });
-
-          if (payment) {
+          const payment = await this.refundedPayment(refundData);
+          const cautionRefund = payment && (await this.cautionRefund(payment, refundData));
+          if (cautionRefund) {
+            await this.caution.arrived(cautionRefund.id);
+          } else if (payment) {
             payment.status = PaymentStatus.REVERSED;
             payment.failureReason = `Refund confirmed by Paystack at ${new Date().toISOString()}`;
             await this.paymentRepo.save(payment);
@@ -162,17 +164,11 @@ export class PaystackWebhookService {
 
         case 'refund.failed': {
           const refundData = payload.data;
-          const transactionId = String(
-            refundData.transaction?.id || refundData.transaction,
-          );
-
-          this.logger.error(`Refund FAILED for transaction ${transactionId}`);
-
-          const payment = await this.paymentRepo.findOne({
-            where: { paystackReference: transactionId },
-          });
-
-          if (payment) {
+          const payment = await this.refundedPayment(refundData);
+          const cautionRefund = payment && (await this.cautionRefund(payment, refundData));
+          if (cautionRefund) {
+            await this.caution.failed(cautionRefund.id, `Paystack refund failed: ${refundData.reason || 'unknown'}`);
+          } else if (payment) {
             payment.status = PaymentStatus.REQUIRES_REVIEW;
             payment.failureReason = `Paystack refund failed: ${refundData.reason || 'unknown'}`;
             await this.paymentRepo.save(payment);
@@ -212,5 +208,22 @@ export class PaystackWebhookService {
       );
       throw err;
     }
+  }
+
+  /** Refund messages name the transaction by Paystack's id or by our own reference. */
+  private async refundedPayment(data: RefundMessage): Promise<Payment | null> {
+    const id = typeof data.transaction === 'object' ? data.transaction?.id : data.transaction;
+    const reference = data.transaction_reference ?? (typeof data.transaction === 'object' ? data.transaction?.reference : undefined);
+    if (id) {
+      const found = await this.paymentRepo.findOne({ where: { paystackReference: String(id) } });
+      if (found) return found;
+    }
+    return reference ? this.paymentRepo.findOne({ where: { reference } }) : null;
+  }
+
+  /** Set when only a caution fee was sent back, not the whole payment. */
+  private cautionRefund(payment: Payment, data: RefundMessage) {
+    if (payment.status !== PaymentStatus.SUCCESS) return null;
+    return this.caution.awaiting(payment.id, data.id ? String(data.id) : null, data.amount ? Number(data.amount) : null);
   }
 }

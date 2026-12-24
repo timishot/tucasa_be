@@ -1,4 +1,5 @@
 // modules/properties/custom-fees/custom-fees.controller.ts
+import { StaffCan } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -22,13 +23,14 @@ import {
 } from '@/common/dto/custom-fee.dto';
 
 @ApiTags('Custom Fees')
+@StaffCan('home_checks')
 @Controller('rental-conditions/:rentalConditionId/custom-fees')
 export class CustomFeesController {
   constructor(private readonly customFeesService: CustomFeesService) {}
 
   @Post()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty('rentalCondition', 'rentalConditionId')
+  @OwnsProperty('rentalCondition', 'rentalConditionId', true)
   @ApiOperation({ summary: 'Create a custom fee for a rental condition' })
   @ApiResponse({
     status: 201,
@@ -76,7 +78,7 @@ export class CustomFeesController {
 
   @Put(':id')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty('customFee', 'id')
+  @OwnsProperty('customFee', 'id', true)
   @ApiOperation({ summary: 'Update a custom fee' })
   @ApiResponse({
     status: 200,
@@ -90,7 +92,7 @@ export class CustomFeesController {
 
   @Delete(':id')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty('customFee', 'id')
+  @OwnsProperty('customFee', 'id', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete a custom fee' })
   @ApiResponse({ status: 204, description: 'Custom fee deleted successfully' })
@@ -101,7 +103,7 @@ export class CustomFeesController {
 
   @Delete()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty('rentalCondition', 'rentalConditionId')
+  @OwnsProperty('rentalCondition', 'rentalConditionId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete all custom fees for a rental condition' })
   @ApiResponse({

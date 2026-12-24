@@ -1,4 +1,5 @@
 // modules/properties/amenities/amenities.controller.ts
+import { StaffCan } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -22,13 +23,14 @@ import {
 } from '@/common/dto/amenities.dto';
 
 @ApiTags('Amenities')
+@StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
 @Controller('properties/:propertyId/amenities')
 export class AmenitiesController {
   constructor(private readonly amenitiesService: AmenitiesService) {}
 
   @Post()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Create amenities for a property' })
   @ApiResponse({
     status: 201,
@@ -72,7 +74,7 @@ export class AmenitiesController {
 
   @Put()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Update amenities (creates if not exists)' })
   @ApiResponse({
     status: 200,
@@ -88,7 +90,7 @@ export class AmenitiesController {
 
   @Delete()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete amenities' })
   @ApiResponse({ status: 204, description: 'Amenities deleted successfully' })

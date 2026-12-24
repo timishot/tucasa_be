@@ -367,6 +367,9 @@
 // }
 
 // chat/message.service.ts (Update getUnreadCount to use In operator)
+import { MessageReport } from '@database/entities/message/message-report.entity';
+import { toPublicUser } from '@/common/utils/public-views';
+import { Users } from '@database/entities';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
@@ -375,6 +378,7 @@ import {
   MessageStatus,
   MessageType,
 } from '@database/entities/message/message.entity';
+import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { ConversationService } from './conversation.service';
 
 @Injectable()
@@ -383,6 +387,7 @@ export class MessageService {
     @InjectRepository(Message)
     private messageRepository: Repository<Message>,
     private conversationService: ConversationService,
+    private news: TenantNewsService,
   ) {}
 
   async createMessage(data: {
@@ -407,7 +412,23 @@ export class MessageService {
       status: MessageStatus.SENT,
     });
 
-    return await this.messageRepository.save(message);
+    const saved = await this.messageRepository.save(message);
+    // Before anyone hears of the message, so reading it straight away clears this too.
+    await this.news.newMessage(conversation, data.senderId, receiverId);
+    return saved;
+  }
+
+  /** The line a call leaves in the chat. Only a missed one counts as unread. */
+  async recordCall(conversationId: string, callerId: string, seconds: number): Promise<Message> {
+    const conversation = await this.conversationService.findById(conversationId);
+    const receiverId = conversation.participantOneId === callerId ? conversation.participantTwoId : conversation.participantOneId;
+    const content = seconds ? 'Call' : 'Missed call';
+    const saved = await this.messageRepository.save(
+      this.messageRepository.create({ conversationId, senderId: callerId, receiverId, content, type: MessageType.TEXT, attachments: [], callSeconds: seconds, status: seconds ? MessageStatus.READ : MessageStatus.SENT }),
+    );
+    await this.conversationService.updateLastMessage(conversationId, content, saved.createdAt);
+    if (!seconds) await this.news.newMessage(conversation, callerId, receiverId, true);
+    return saved;
   }
 
   async findMessagesByConversation(
@@ -431,10 +452,18 @@ export class MessageService {
         receiverId: userId,
         status: In([MessageStatus.SENT]),
       },
-      { status: MessageStatus.DELIVERED },
+      { status: MessageStatus.DELIVERED, deliveredAt: new Date() },
     );
 
-    return { messages: messages.reverse(), total };
+    const reports = messages.length
+      ? await this.messageRepository.manager.find(MessageReport, { where: { reportedById: userId, messageId: In(messages.map((m) => m.id)) }, select: { messageId: true } })
+      : [];
+    const reported = new Set(reports.map((r) => r.messageId));
+
+    // Only who wrote it: the rest of their account is private.
+    // A removed one keeps its place in the chat, without its words.
+    const shown = (m: Message) => (m.removedAt ? { ...m, content: '', attachments: [] } : m);
+    return { messages: messages.reverse().map((m) => ({ ...shown(m), reported: reported.has(m.id), sender: toPublicUser(m.sender) as Users })), total };
   }
 
   async markAsRead(messageId: string, userId: string): Promise<void> {
@@ -444,8 +473,14 @@ export class MessageService {
         receiverId: userId,
         status: In([MessageStatus.SENT, MessageStatus.DELIVERED]),
       },
-      { status: MessageStatus.READ },
+      { status: MessageStatus.READ, readAt: new Date() },
     );
+    const message = await this.messageRepository.findOne({
+      where: { id: messageId, receiverId: userId },
+      select: { id: true, conversationId: true },
+    });
+    if (message && !(await this.getUnreadCountByConversation(userId, message.conversationId)))
+      await this.news.chatRead(message.conversationId, userId);
   }
 
   async markConversationAsRead(conversationId: string, userId: string): Promise<number> {
@@ -455,8 +490,9 @@ export class MessageService {
         receiverId: userId,
         status: In([MessageStatus.SENT, MessageStatus.DELIVERED]),
       },
-      { status: MessageStatus.READ },
+      { status: MessageStatus.READ, readAt: new Date() },
     );
+    await this.news.chatRead(conversationId, userId);
     return result.affected || 0;
   }
 
@@ -489,5 +525,22 @@ export class MessageService {
       throw new NotFoundException('Message not found');
     }
     return message;
+  }
+
+  /** Someone came online: everything waiting for them has now arrived. Gives back the chats it was in. */
+  async arrived(userId: string): Promise<{ conversationId: string; senderId: string }[]> {
+    const { raw } = await this.messageRepository
+      .createQueryBuilder()
+      .update()
+      .set({ status: MessageStatus.DELIVERED, deliveredAt: () => 'now()' })
+      .where({ receiverId: userId, status: MessageStatus.SENT })
+      .returning(['conversationId', 'senderId'])
+      .execute();
+    return [...new Map((raw as { conversationId: string; senderId: string }[]).map((r) => [r.conversationId, r])).values()];
+  }
+
+  async markDelivered(message: Message): Promise<void> {
+    Object.assign(message, { status: MessageStatus.DELIVERED, deliveredAt: new Date() });
+    await this.messageRepository.update(message.id, { status: message.status, deliveredAt: message.deliveredAt });
   }
 }

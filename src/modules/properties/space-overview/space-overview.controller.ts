@@ -1,4 +1,5 @@
 // modules/properties/space-overview/space-overview.controller.ts
+import { StaffCan } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -23,13 +24,14 @@ import {
 } from '@/common/dto/space-overview.dto';
 
 @ApiTags('Space Overview')
+@StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
 @Controller('properties/:propertyId/space-overview')
 export class SpaceOverviewController {
   constructor(private readonly spaceOverviewService: SpaceOverviewService) {}
 
   @Post()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Create space overview for a property' })
   @ApiResponse({
     status: 201,
@@ -71,7 +73,7 @@ export class SpaceOverviewController {
 
   @Put()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @ApiOperation({ summary: 'Update space overview' })
   @ApiResponse({
     status: 200,
@@ -87,7 +89,7 @@ export class SpaceOverviewController {
 
   @Delete()
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty()
+  @OwnsProperty('property', 'propertyId', true)
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Delete space overview' })
   @ApiResponse({

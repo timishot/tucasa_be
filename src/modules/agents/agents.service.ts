@@ -10,7 +10,6 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { randomBytes } from 'crypto';
 import { DataSource, In, IsNull, Repository } from 'typeorm';
 import { Users } from '@database/entities';
 import { Role } from '@/common/enums/role.enum';
@@ -33,7 +32,7 @@ import {
   AgentRequestStatus,
 } from '@entities/agent/agent-request.entity';
 import { AgentCode } from '@entities/agent/agent-code.entity';
-import { Property } from '@entities/property/property.entity';
+import { AgentChecks, Property, PropertyStatus } from '@entities/property/property.entity';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
 import {
   AllocationStatus,
@@ -49,7 +48,6 @@ import {
   AgentListQueryDto,
   ApplyAgentDto,
   AssignmentListQueryDto,
-  CreateAgentCodeDto,
   MarkCommissionPaidDto,
   PayoutDetailsDto,
   CreateAgentRequestDto,
@@ -60,7 +58,12 @@ import {
   UpdateAssignmentDto,
 } from '@/common/dto/agent.dto';
 import { MailService } from '@/modules/mail/mail.service';
+import { longDay } from '@/modules/agreements/agreement-text';
+import { theHome } from '@/modules/notifications/notification-words';
 import { shareStage } from '@/common/utils/working-days';
+import { bankProblem } from '@/modules/payouts/bank-problem';
+import { inspectionEarnings } from '@/modules/payouts/inspection-earnings';
+import { takenDownHomes } from '@/modules/viewings/taken-down';
 import { getAllowedOrigins } from '@/config/origins.config';
 
 /** User fields safe to show other parties (no auth or ban details). */
@@ -82,6 +85,8 @@ const toPublicUser = (user?: Users | null): PublicUser | null =>
       }
     : null;
 
+const lower = (s: string) => `${s.charAt(0).toLowerCase()}${s.slice(1)}`;
+
 @Injectable()
 export class AgentsService {
   private readonly logger = new Logger(AgentsService.name);
@@ -97,8 +102,6 @@ export class AgentsService {
     private readonly landlordRepo: Repository<Landlord>,
     @InjectRepository(Users)
     private readonly userRepo: Repository<Users>,
-    @InjectRepository(AgentCode)
-    private readonly codeRepo: Repository<AgentCode>,
     @InjectRepository(Property)
     private readonly propertyRepo: Repository<Property>,
     @InjectRepository(Booking)
@@ -270,9 +273,23 @@ export class AgentsService {
   async listMyLandlordAssignments(userId: string) {
     const landlord = await this.findLandlordByUserOrFail(userId);
     const list = await this.listAssignments({ landlordId: landlord.id });
-    const earned = await this.earnedByAssignment(list.map((a) => a.id));
-    // What each agent has earned from this landlord's rent so far.
-    return list.map((a) => ({ ...a, earnedKobo: earned.get(a.id) ?? 0 }));
+    const ids = list.map((a) => a.id);
+    const now = new Date();
+    const [earned, thisYear, asked] = await Promise.all([
+      this.earnedByAssignment(ids),
+      this.earnedByAssignment(ids, new Date(now.getFullYear(), 0, 1)),
+      this.requestsPerHome(landlord.id, new Date(now.getFullYear(), now.getMonth(), 1)),
+    ]);
+    return list.map((a) => ({
+      ...a,
+      // What each agent has earned from this landlord's rent, in all and this year.
+      earnedKobo: earned.get(a.id) ?? 0,
+      earnedThisYearKobo: thisYear.get(a.id) ?? 0,
+      requestsThisMonth:
+        a.status === AssignmentStatus.ACTIVE
+          ? [...asked].reduce((n, [home, count]) => (a.propertyIds && !a.propertyIds.includes(home) ? n : n + count), 0)
+          : 0,
+    }));
   }
 
   /** Admin: put a TuCasa caretaker on a landlord. Commission is fixed. */
@@ -340,7 +357,10 @@ export class AgentsService {
     a.status = AssignmentStatus.ENDED;
     a.endedAt = new Date();
     await this.assignmentRepo.save(a);
-    if (wasActive) void this.notifyEnded(id);
+    if (wasActive) {
+      await this.handBackDrafts(a);
+      void this.notifyEnded(id);
+    }
     return this.getAssignment(id);
   }
 
@@ -359,11 +379,17 @@ export class AgentsService {
     });
     if (open) throw new ConflictException('You already have an open request');
 
+    const homes = dto.propertyIds?.length
+      ? await this.propertyRepo.find({ where: { id: In(dto.propertyIds), landlordId: landlord.id, removedAt: IsNull() }, select: { id: true, lga: true, state: true } })
+      : [];
+    if (dto.propertyIds?.length && homes.length !== new Set(dto.propertyIds).size) throw new BadRequestException('Pick homes from your own list');
     const saved = await this.requestRepo.save(
       this.requestRepo.create({
         landlordId: landlord.id,
         note: dto.note ?? null,
-        areas: dto.areas ?? null,
+        areas: dto.areas ?? ([...new Set(homes.map((h) => [h.lga, h.state].filter(Boolean).join(', ')).filter(Boolean))].join('; ').slice(0, 200) || null),
+        propertyIds: homes.length ? homes.map((h) => h.id) : null,
+        forNewHomes: !!dto.forNewHomes && homes.length > 0,
         status: AgentRequestStatus.OPEN,
       }),
     );
@@ -404,17 +430,34 @@ export class AgentsService {
     permissions?: Partial<AgentPermissions>,
   ) {
     const request = await this.findOpenRequestOrFail(id);
-    const assignment = await this.assignTucasaAgent(
-      { landlordId: request.landlordId, agentId, permissions: permissions as AgentPermissions },
-      adminId,
-      AssignmentSource.LANDLORD_REQUEST,
-      request.id,
-    );
+    const before = request.propertyIds
+      ? await this.assignmentRepo.findOne({ where: { landlordId: request.landlordId, agentId, status: AssignmentStatus.ACTIVE } })
+      : null;
+    // Someone already looking after other homes of theirs takes these on too.
+    const assignment = before
+      ? await this.addHomes(before, request.propertyIds!)
+      : await this.assignTucasaAgent(
+          { landlordId: request.landlordId, agentId, propertyIds: request.propertyIds ?? undefined, permissions: permissions as AgentPermissions },
+          adminId,
+          AssignmentSource.LANDLORD_REQUEST,
+          request.id,
+        );
+    if (request.forNewHomes && request.propertyIds) {
+      const homes = await this.propertyRepo.find({ where: { id: In(request.propertyIds) }, select: { id: true, lga: true } });
+      const areas = [...new Set([...(before?.areas ?? []), ...homes.map((h) => h.lga).filter(Boolean)])];
+      await this.assignmentRepo.update(assignment.id, { areas });
+    }
     request.status = AgentRequestStatus.ASSIGNED;
     request.assignmentId = assignment.id;
     request.handledById = adminId;
     await this.requestRepo.save(request);
     return { request: this.requestView(request), assignment };
+  }
+
+  private async addHomes(a: AgentAssignment, homes: string[]) {
+    if (a.propertyIds) await this.assignmentRepo.update(a.id, { propertyIds: [...new Set([...a.propertyIds, ...homes])] });
+    void this.notifyAssigned(a.id);
+    return this.getAssignment(a.id);
   }
 
   async declineRequest(id: string, adminId: string, reason?: string) {
@@ -505,6 +548,7 @@ export class AgentsService {
         propertyIds: dto.propertyIds?.length ? dto.propertyIds : null,
         commissionPct: dto.commissionPct,
         permissions: this.permissionsOrDefault(dto.permissions),
+        checksListings: dto.checksListings ?? true,
         status: AssignmentStatus.PENDING,
         source: AssignmentSource.LANDLORD_INVITE,
         inviteEmail: email,
@@ -543,6 +587,7 @@ export class AgentsService {
         propertyIds: dto.propertyIds?.length ? dto.propertyIds : null,
         commissionPct: dto.commissionPct,
         permissions: this.permissionsOrDefault(dto.permissions),
+        checksListings: dto.checksListings ?? true,
         status: AssignmentStatus.PENDING,
         source: AssignmentSource.LANDLORD_INVITE,
         createdById: landlordUserId,
@@ -597,6 +642,7 @@ export class AgentsService {
     if (a.status === AssignmentStatus.ENDED) {
       throw new BadRequestException('This agent no longer works for you');
     }
+    const before = { listings: !!a.permissions?.listings, checks: a.checksListings };
     if (dto.commissionPct !== undefined) {
       if (a.agent?.kind === AgentKind.TUCASA && dto.commissionPct !== a.commissionPct) {
         throw new BadRequestException('TuCasa caretakers always earn 10%');
@@ -604,11 +650,42 @@ export class AgentsService {
       a.commissionPct = dto.commissionPct;
     }
     if (dto.permissions) a.permissions = this.permissionsOrDefault(dto.permissions);
+    if (dto.checksListings !== undefined) a.checksListings = dto.checksListings;
     if (dto.propertyIds !== undefined) {
       a.propertyIds = dto.propertyIds.length ? dto.propertyIds : null;
     }
+    if (a.permissions.listings) a.listingAskedAt = null;
     await this.assignmentRepo.save(a);
+    if (a.status === AssignmentStatus.ACTIVE) {
+      const could = before.listings;
+      const can = a.permissions.listings;
+      if (could && !can) await this.handBackDrafts(a);
+      if (could !== can || (can && before.checks !== a.checksListings)) void this.notifyListingChanged(id);
+    }
     return this.getAssignment(id);
+  }
+
+  /** The agent stops listing: what they hadn't sent becomes the landlord's own draft. Homes with the landlord or TuCasa stay where they are. */
+  private async handBackDrafts(a: AgentAssignment) {
+    const agent = a.agentId ? await this.agentRepo.findOne({ where: { id: a.agentId }, select: { id: true, userId: true } }) : null;
+    if (!agent) return;
+    await this.propertyRepo.update(
+      { listedById: agent.userId, landlordId: a.landlordId, status: PropertyStatus.DRAFT, forLandlordSince: IsNull(), removedAt: IsNull() },
+      { listedById: null, sentBackAt: null, sentBackAbout: null, sentBackNote: null },
+    );
+  }
+
+  /** The landlord changed whether their agent lists homes, or who checks them first. */
+  private async notifyListingChanged(assignmentId: string) {
+    const a = await this.loadAssignment(assignmentId);
+    if (!a?.agent) return;
+    const name = this.landlordName(a.landlord);
+    const [subject, line] = !a.permissions.listings
+      ? [`You can no longer list homes for ${name}`, 'Drafts you started moved to them. You can still do the rest of your work for them.']
+      : a.checksListings
+        ? [`You can list homes for ${name}`, 'New homes you list go to them before TuCasa. Homes already with TuCasa stay there.']
+        : [`You can send homes for ${name} straight to TuCasa`, 'They are told each time you send one, and can pull it back until TuCasa decides.'];
+    this.notify(a.agent.user?.email, subject, [line], { url: `${this.agentPortalUrl()}/properties`, label: 'See your homes' });
   }
 
   /**
@@ -764,30 +841,33 @@ export class AgentsService {
 
     const tucasa = dto.kind === AgentKind.TUCASA;
     await this.dataSource.transaction(async (em) => {
-      let approvedByCode = false;
+      let code: AgentCode | null = null;
       if (tucasa && dto.code?.trim()) {
-        const code = await em.findOne(AgentCode, {
+        code = await em.findOne(AgentCode, {
           where: { code: dto.code.trim().toUpperCase() },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!code || code.usedById || (code.expiresAt && code.expiresAt < new Date())) {
+        if (!code || code.offAt || code.uses >= code.maxUses || (code.expiresAt && code.expiresAt < new Date())) {
           throw new BadRequestException(
             'This code is not valid. Check it, or apply without one.',
           );
         }
+        code.uses += 1;
         code.usedById = user.id;
         code.usedAt = new Date();
         await em.save(code);
-        approvedByCode = true;
       }
 
       const profile = existing ?? em.create(AgentProfile, { userId: user.id });
       Object.assign(profile, {
         kind: dto.kind,
-        status: !tucasa || approvedByCode ? AgentStatus.ACTIVE : AgentStatus.PENDING,
+        status: tucasa ? AgentStatus.PENDING : AgentStatus.ACTIVE,
         defaultCommissionPct: tucasa ? TUCASA_AGENT_COMMISSION_PCT : profile.defaultCommissionPct ?? 0,
         phoneNumber: dto.phoneNumber ?? profile.phoneNumber ?? user.phoneNumber,
-        areas: dto.areas ?? profile.areas,
+        areas: dto.areas ?? code?.areas ?? profile.areas,
+        codeId: code?.id ?? null,
+        // Applying again starts again: a new meeting, and a new look at the ID.
+        meetAt: null, meetPlace: null, meetById: null, metAt: null, metById: null, metNote: null, idCheckedAt: null, idCheckedById: null,
         bio: dto.bio ?? profile.bio,
         experience: dto.experience ?? profile.experience ?? null,
         // Not loaded with the profile (select: false), so only set it when a new one is sent.
@@ -838,47 +918,6 @@ export class AgentsService {
     return this.getAgent(id);
   }
 
-  // ─── Codes ─────────────────────────────────────────────────
-
-  private newCode() {
-    const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-    const chars = [...randomBytes(8)].map((b) => alphabet[b % alphabet.length]).join('');
-    return `TC-${chars.slice(0, 4)}-${chars.slice(4)}`;
-  }
-
-  async createCode(adminId: string, dto: CreateAgentCodeDto) {
-    const expiresAt = dto.expiresInDays
-      ? new Date(Date.now() + dto.expiresInDays * 24 * 60 * 60 * 1000)
-      : null;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const code = this.newCode();
-      if (await this.codeRepo.exist({ where: { code } })) continue;
-      return this.codeRepo.save(
-        this.codeRepo.create({ code, note: dto.note ?? null, createdById: adminId, expiresAt }),
-      );
-    }
-    throw new ConflictException('Could not make a unique code, try again');
-  }
-
-  async listCodes() {
-    const codes = await this.codeRepo.find({ order: { createdAt: 'DESC' } });
-    const userIds = codes.map((c) => c.usedById).filter((v): v is string => !!v);
-    const users = userIds.length
-      ? await this.userRepo.createQueryBuilder('u').whereInIds(userIds).getMany()
-      : [];
-    const byId = new Map(users.map((u) => [u.id, toPublicUser(u)]));
-    return codes.map((c) => ({ ...c, usedBy: c.usedById ? byId.get(c.usedById) ?? null : null }));
-  }
-
-  /** Only unused codes can be deleted; used ones stay as a record. */
-  async deleteCode(id: string) {
-    const code = await this.codeRepo.findOne({ where: { id } });
-    if (!code) throw new NotFoundException('Code not found');
-    if (code.usedById) throw new ConflictException('This code has been used');
-    await this.codeRepo.delete(id);
-    return { deleted: true };
-  }
-
   // ─── Agent portal: what the agent looks after ──────────────
 
   /** The signed-in agent's live assignments (agent active, assignment active). */
@@ -899,12 +938,14 @@ export class AgentsService {
       const properties = await this.propertyRepo.find({
         where: {
           landlordId: a.landlordId,
+          removedAt: IsNull(),
           ...(a.propertyIds?.length && { id: In(a.propertyIds) }),
         },
-        relations: ['media'],
+        relations: ['media', 'rentalConditions', 'rentalConditions.customFees'],
         order: { createdAt: 'DESC' },
       });
-      properties.forEach((property) => out.push({ property, assignment: a }));
+      // A landlord's own unfinished homes are nobody else's business.
+      for (const property of properties) if (property.status !== PropertyStatus.DRAFT || property.listedById === a.agent?.userId) out.push({ property, assignment: a });
     }
     return out;
   }
@@ -914,7 +955,7 @@ export class AgentsService {
       id: p.id,
       status: p.status,
       propertyType: p.propertyType,
-      listingType: p.listingType,
+      title: p.title, listingType: p.listingType,
       street: p.street,
       address: p.address,
       lga: p.lga,
@@ -923,15 +964,36 @@ export class AgentsService {
       currency: p.currency,
       period: p.period,
       image: p.media?.imageUrls?.[0] ?? null,
+      verifiedAt: p.verifiedAt,
+      changesAsked: p.changesAsked,
+      changesAskedAt: p.changesAskedAt,
+      turnedDownFor: p.turnedDownFor,
+      sentAt: p.sentAt,
+      listedById: p.listedById,
+      forLandlordSince: p.forLandlordSince,
+      forIdCheckSince: p.forIdCheckSince,
+      sentBackAt: p.sentBackAt,
+      sentBackAbout: p.sentBackAbout,
+      sentBackNote: p.sentBackNote,
+      landlordNudges: p.landlordNudges,
+      changeWaiting: !!p.agentChange,
+      rentalConditions: p.rentalConditions ?? null,
     };
   }
 
   private scopeView(a: AgentAssignment) {
     return {
       assignmentId: a.id,
-      landlord: { id: a.landlordId, name: this.landlordName(a.landlord) },
+      landlord: {
+        id: a.landlordId,
+        userId: a.landlord?.userId ?? null,
+        name: this.landlordName(a.landlord),
+        image: a.landlord?.user?.image ?? null,
+      },
       commissionPct: a.commissionPct,
       permissions: a.permissions,
+      checksListings: a.checksListings,
+      listingAskedAt: a.listingAskedAt,
     };
   }
 
@@ -952,7 +1014,7 @@ export class AgentsService {
     userId: string,
   ) {
     const card = this.propertyCard(row.property);
-    const shareAmount = Math.round(card.price * row.assignment.commissionPct) / 100;
+    const shareAmount = Math.round((b.agreedRent ?? card.price) * row.assignment.commissionPct) / 100;
     const acceptedByMe = this.acceptedBy(b, userId);
     return {
       id: b.id,
@@ -965,6 +1027,9 @@ export class AgentsService {
       confirmedAt: b.confirmedAt,
       completedAt: b.completedAt,
       paymentWindowExpiresAt: b.paymentWindowExpiresAt,
+      renewedFromId: b.renewedFromId,
+      agreedRent: b.agreedRent,
+      paidAt: b.payments?.find((p) => p.status === PaymentStatus.SUCCESS && (!p.renewalId || !!b.renewedFromId))?.paidAt ?? null,
       tenant: toPublicUser(b.user),
       property: card,
       ...this.scopeView(row.assignment),
@@ -989,8 +1054,16 @@ export class AgentsService {
         })
       : [];
     const acceptedHere = new Set(mine.map((b) => b.propertyId));
+    // Everything filled in so far, to say where they stopped.
+    const drafts = rows.filter((r) => r.property.status === PropertyStatus.DRAFT).map((r) => r.property.id);
+    const started = new Map(
+      (drafts.length ? await this.propertyRepo.find({ where: { id: In(drafts) }, relations: ['media', 'spaceOverview', 'area', 'amenities', 'rentalConditions', 'rentalConditions.customFees', 'rulesPreferences'] }) : []).map((p) => [p.id, p]),
+    );
+    const down = await takenDownHomes(this.dataSource.manager, rows.map((r) => r.property.id));
     return rows.map(({ property, assignment }) => ({
       ...this.propertyCard(property),
+      takenDown: down.get(property.id) ?? null,
+      draft: started.get(property.id) ?? null,
       ...this.scopeView(assignment),
       /** The agent accepted a live booking here, so they earn on it. */
       acceptedByMe: acceptedHere.has(property.id),
@@ -1011,7 +1084,7 @@ export class AgentsService {
         propertyId: In([...byProperty.keys()]),
         ...(status && { status }),
       },
-      relations: ['user'],
+      relations: ['user', 'payments'],
       order: { createdAt: 'DESC' },
       take: 200,
     });
@@ -1026,7 +1099,7 @@ export class AgentsService {
     );
     const property = assignment
       ? await this.propertyRepo.findOne({
-          where: { id: propertyId, landlordId: assignment.landlordId },
+          where: { id: propertyId, landlordId: assignment.landlordId, removedAt: IsNull() },
           relations: [
             'media',
             'spaceOverview',
@@ -1039,12 +1112,17 @@ export class AgentsService {
         })
       : null;
     if (!assignment || !property) throw new NotFoundException('Property not found');
+    if (property.status === PropertyStatus.DRAFT && property.listedById !== userId) {
+      if (property.takenFromId !== userId) throw new NotFoundException('Property not found');
+      // They started it, so they see that it's gone, and nothing the landlord has put in since.
+      return { ...this.propertyCard(property), ...this.scopeView(assignment), takenAt: property.takenAt, bookings: [], acceptedByMe: false };
+    }
 
     const row = { property, assignment };
     const bookings = assignment.permissions?.bookings
       ? await this.bookingRepo.find({
           where: { propertyId },
-          relations: ['user'],
+          relations: ['user', 'payments'],
           order: { createdAt: 'DESC' },
           take: 50,
         })
@@ -1052,12 +1130,23 @@ export class AgentsService {
     const { landlord: _landlord, bookings: _b, ...details } = property;
     return {
       ...details,
+      takenDown: (await takenDownHomes(this.dataSource.manager, [propertyId])).get(propertyId) ?? null,
       price: Number(property.price),
       ...this.scopeView(assignment),
       image: property.media?.imageUrls?.[0] ?? null,
       bookings: bookings.map((b) => this.bookingView(b, row, userId)),
       acceptedByMe: bookings.some((b) => this.acceptedBy(b, userId)),
     };
+  }
+
+  /** The agent's own checklist for a home they look after. */
+  async tick(userId: string, propertyId: string, checks: AgentChecks): Promise<AgentChecks> {
+    const home = await this.myProperty(userId, propertyId);
+    const agentChecks = 'agentChecks' in home ? home.agentChecks : null;
+    const ticked = Object.fromEntries(Object.entries(checks).filter(([, on]) => on !== undefined));
+    const next = { ...agentChecks, ...ticked };
+    await this.propertyRepo.update(propertyId, { agentChecks: next });
+    return next;
   }
 
   /**
@@ -1081,6 +1170,11 @@ export class AgentsService {
         a.permissions?.[permission] &&
         (!a.propertyIds?.length || a.propertyIds.includes(propertyId)),
     );
+  }
+
+  /** Every home this agent looks after. */
+  async homesOf(userId: string): Promise<string[]> {
+    return (await this.propertiesFor(await this.activeAssignments(userId))).map((x) => x.property.id);
   }
 
   /**
@@ -1115,6 +1209,11 @@ export class AgentsService {
       name: a.agent.user?.name ?? null,
       commissionPct: a.commissionPct,
     };
+  }
+
+  /** The user behind an agent profile. */
+  async userOf(agentId: string): Promise<string | null> {
+    return (await this.agentRepo.findOne({ where: { id: agentId }, select: { id: true, userId: true } }))?.userId ?? null;
   }
 
   // ─── Money: the agent's cut of the landlord's rent ─────────
@@ -1224,10 +1323,39 @@ export class AgentsService {
     const rows = await this.paidCommissions()
       .andWhere('a.agentId = :agentId', { agentId: agent.id })
       .getMany();
-    const items = rows.map((r) => this.commissionView(r));
+    const transfers = await this.latestTransfers(rows.map((r) => r.id));
+    const shares = rows.map((r) => {
+      const view = this.commissionView(r);
+      const last = transfers.get(r.id);
+      const failed = view.stage === 'available' && !!last && [PayoutStatus.FAILED, PayoutStatus.REVERSED].includes(last.status);
+      return { ...view, kind: 'rent' as const, payoutFailure: failed ? bankProblem(last.failureReason) : null };
+    });
+    const inspections = (await inspectionEarnings(this.dataSource, userId)).map((e) => ({
+      id: `inspection:${e.viewing.id}`,
+      kind: 'inspection' as const,
+      amountKobo: e.amountKobo,
+      stage: e.stage,
+      availableAt: null,
+      releasedAt: e.releasedAt,
+      refundedAt: null,
+      toRecover: false,
+      paidByTenantAt: e.viewing.startsAt,
+      currency: 'NGN',
+      payoutFailure: e.failure,
+      booking: {
+        id: e.viewing.bookingId,
+        bookingReference: null,
+        moveInDate: null,
+        tenant: toPublicUser(e.viewing.tenant),
+        property: e.viewing.property ? this.propertyCard(e.viewing.property) : null,
+      },
+    }));
+    const items = [...shares, ...inspections].sort((a, b) => Number(b.paidByTenantAt ?? 0) - Number(a.paidByTenantAt ?? 0));
     const sum = (stage: string) =>
       items.filter((i) => i.stage === stage).reduce((t, i) => t + i.amountKobo, 0);
     return {
+      /** Inspections at a home we're checking. */
+      heldKobo: sum('held'),
       /** Tenant paid less than two working days ago: not approved yet. */
       pendingKobo: sum('pending'),
       owedKobo: sum('available'),
@@ -1372,11 +1500,24 @@ export class AgentsService {
   }
 
   /** Landlord view: what each of their agents has earned from their rent. */
-  async earnedByAssignment(assignmentIds: string[]) {
+  /** How many requests each of a landlord's homes got since a day. */
+  private async requestsPerHome(landlordId: string, since: Date) {
+    const rows = await this.bookingRepo
+      .createQueryBuilder('b')
+      .innerJoin('b.property', 'p')
+      .select('p.id', 'home')
+      .addSelect('COUNT(*)', 'count')
+      .where('p.landlordId = :landlordId AND b.createdAt >= :since', { landlordId, since })
+      .groupBy('p.id')
+      .getRawMany<{ home: string; count: string }>();
+    return new Map(rows.map((r) => [r.home, Number(r.count)]));
+  }
+
+  async earnedByAssignment(assignmentIds: string[], since?: Date) {
     if (!assignmentIds.length) return new Map<string, number>();
-    const rows = await this.paidCommissions()
-      .andWhere('a.agentAssignmentId IN (:...ids)', { ids: assignmentIds })
-      .getMany();
+    const qb = this.paidCommissions().andWhere('a.agentAssignmentId IN (:...ids)', { ids: assignmentIds });
+    if (since) qb.andWhere('payment.paidAt >= :since', { since });
+    const rows = await qb.getMany();
     const totals = new Map<string, number>();
     rows.forEach((r) =>
       totals.set(r.agentAssignmentId!, (totals.get(r.agentAssignmentId!) ?? 0) + Number(r.amountKobo)),
@@ -1401,10 +1542,11 @@ export class AgentsService {
     subject: string,
     paragraphs: string[],
     link?: { url: string; label: string },
+    kind?: string,
   ) {
     if (!to) return;
     this.mail
-      .sendAgentNotice(to, subject, paragraphs, link)
+      .sendAgentNotice(to, subject, paragraphs, link, undefined, false, kind)
       .catch((err) => this.logger.warn(`Notice "${subject}" to ${to} failed: ${err?.message ?? err}`));
   }
 
@@ -1527,30 +1669,51 @@ export class AgentsService {
     );
   }
 
-  /** A tenant asked to book: tell the agents who can answer it. */
+  /** A tenant asked to book: tell the agents who can answer it, or the landlord when nobody looks after the home. */
   async notifyNewBooking(bookingId: string) {
     try {
       const booking = await this.bookingRepo.findOne({
         where: { id: bookingId },
-        relations: ['user', 'property'],
+        relations: ['user', 'property', 'property.landlord', 'property.landlord.user'],
       });
       if (!booking) return;
       const tenant = this.nameOf(booking.user);
-      const place = this.propertyCard(booking.property);
-      const where = [place.street || place.address, place.lga].filter(Boolean).join(', ');
-      for (const a of await this.bookingAgentsFor(booking.propertyId)) {
+      const home = theHome(booking.property);
+      const landlord = booking.property.landlord?.user;
+      const subject = `${tenant} asked to rent ${home}`;
+      const moving = `They want to move in on ${longDay(String(booking.moveInDate))}.`;
+      const agents = await this.bookingAgentsFor(booking.propertyId);
+      for (const a of agents) {
         this.notify(
           a.agent?.user?.email,
-          `New booking request from ${tenant}`,
-          [
-            `${tenant} wants to rent ${where || 'a property you look after'}, moving in ${new Date(booking.moveInDate).toDateString()}.`,
-            `Accept it to earn your ${a.commissionPct}% share once they pay.`,
-          ],
-          { url: `${this.agentPortalUrl()}/bookings`, label: 'Answer the request' },
+          subject,
+          [`Answer for ${this.nameOf(landlord)} within a day. ${moving}`, `If you say yes, you earn ${a.commissionPct}% of the rent once they pay.`],
+          { url: `${this.agentPortalUrl()}/bookings/${booking.id}`, label: 'Answer the request' },
+          'request',
         );
       }
+      if (!agents.length)
+        this.notify(landlord?.email, subject, [`Say yes or no within a day. ${moving}`], {
+          url: `${this.siteUrl()}/landlord/bookings/${booking.id}/manage`,
+          label: 'Answer the request',
+        }, 'request');
     } catch (err) {
       this.logger.warn(`notifyNewBooking failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** A tenant sent a document again: tell whoever answers the request. */
+  async notifyDocumentSent(bookingId: string, document: string, again = true) {
+    try {
+      const booking = await this.bookingRepo.findOneOrFail({ where: { id: bookingId }, relations: ['user', 'property', 'property.landlord', 'property.landlord.user'] });
+      const tenant = this.nameOf(booking.user);
+      const agents = await this.bookingAgentsFor(booking.propertyId);
+      const to = agents.length
+        ? agents.map((a) => ({ email: a.agent?.user?.email, url: `${this.agentPortalUrl()}/bookings/${booking.id}` }))
+        : [{ email: booking.property.landlord?.user?.email, url: `${this.siteUrl()}/landlord/bookings/${booking.id}/manage` }];
+      for (const t of to) this.notify(t.email, `${tenant} sent ${again ? `their ${lower(document)} again` : `the ${lower(document)} you asked for`}`, [`It's with ${tenant}'s request for ${theHome(booking.property)}.`], { url: t.url, label: 'See the request' });
+    } catch (err) {
+      this.logger.warn(`notifyDocumentSent failed: ${(err as Error).message}`);
     }
   }
 
@@ -1599,7 +1762,7 @@ export class AgentsService {
         `${tenant} has been told the landlord decided not to go ahead.`,
       ]);
       this.notify(booking.user?.email, 'Update on your request', [
-        'The landlord has decided not to go ahead with this home. Any viewing fee you paid is on its way back to you.',
+        'The landlord has decided not to go ahead with this home. Any inspection fee you paid is on its way back to you.',
         'Other homes near you are still open to request.',
       ], { url: `${this.siteUrl()}/tenant/booking`, label: 'See your requests' });
     } catch (err) {

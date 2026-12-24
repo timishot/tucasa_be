@@ -98,8 +98,8 @@ export class RentalConditions {
   cancellationPolicy: CancellationPolicy;
 
   // Electricity
-  @Column({ type: 'enum', enum: FeeType, default: FeeType.INCLUDED })
-  electricityType: FeeType;
+  @Column({ type: 'enum', enum: FeeType, default: FeeType.INCLUDED, nullable: true })
+  electricityType: FeeType | null;
 
   @Column({ type: 'enum', enum: Frequency, nullable: true })
   electricityFrequency: Frequency;
@@ -111,8 +111,8 @@ export class RentalConditions {
   electricityFee: string;
 
   // Water
-  @Column({ type: 'enum', enum: FeeType, default: FeeType.INCLUDED })
-  waterType: FeeType;
+  @Column({ type: 'enum', enum: FeeType, default: FeeType.INCLUDED, nullable: true })
+  waterType: FeeType | null;
 
   @Column({ type: 'enum', enum: Frequency, nullable: true })
   waterFrequency: Frequency;
@@ -124,8 +124,8 @@ export class RentalConditions {
   waterFee: string;
 
   // Waste Disposal
-  @Column({ type: 'enum', enum: FeeType, default: FeeType.INCLUDED })
-  wasteDisposalType: FeeType;
+  @Column({ type: 'enum', enum: FeeType, default: FeeType.INCLUDED, nullable: true })
+  wasteDisposalType: FeeType | null;
 
   @Column({ type: 'enum', enum: Frequency, nullable: true })
   wasteDisposalFrequency: Frequency;
@@ -137,8 +137,8 @@ export class RentalConditions {
   wasteDisposalFee: string;
 
   // Internet
-  @Column({ type: 'enum', enum: FeeType, default: FeeType.INCLUDED })
-  internetType: FeeType;
+  @Column({ type: 'enum', enum: FeeType, default: FeeType.INCLUDED, nullable: true })
+  internetType: FeeType | null;
 
   @Column({ type: 'enum', enum: Frequency, nullable: true })
   internetFrequency: Frequency;

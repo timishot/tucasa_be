@@ -59,3 +59,12 @@ export function approvalCovers(
     return !booking.completedAt && !!until && paidAt <= until;
   return false;
 }
+
+/** Saved on every other request when someone pays for the home. */
+export const RENTED_TO_ANOTHER = 'Property has been rented to another tenant';
+
+export function newBookingReference(): string {
+  const timestamp = Date.now().toString(36).toUpperCase();
+  const random = Math.random().toString(36).substring(2, 8).toUpperCase();
+  return `TUC-${timestamp}-${random}`;
+}

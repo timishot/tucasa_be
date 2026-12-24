@@ -1,9 +1,13 @@
 // modules/properties/properties.controller.ts
+import { StaffCan, Sees } from '@/modules/staff/staff-can';
+import { AgentsService } from '@/modules/agents/agents.service';
+import { ReviewsService } from '@/modules/reviews/reviews.service';
 import {
   Body,
   Controller,
   Get,
   Param,
+  ParseUUIDPipe,
   Post,
   Put,
   Delete,
@@ -29,11 +33,14 @@ import { PropertyStatus } from '@entities/property/property.entity';
 
 
 @ApiTags('Properties')
+@StaffCan('home_checks', { item: 'home', did: ({ name }) => (name ? `Changed the listing of ${name}` : null), oncePerHour: true })
 @Controller('properties')
 export class PropertiesController {
   constructor(
     private readonly propertiesService: PropertiesService,
     private readonly landlordsService: LandlordsService, // ✅ Inject LandlordsService
+    private readonly reviews: ReviewsService,
+    private readonly agents: AgentsService,
   ) {}
 
   @Post()
@@ -87,9 +94,11 @@ export class PropertiesController {
       minPrice,
       maxPrice,
       landlordId,
+      onSite: !isAdmin,
     });
     if (isAdmin) return result;
-    return { ...result, data: result.data.map(toPublicProperty) };
+    const ratings = await this.reviews.ratings(result.data.map((p) => p.landlordId));
+    return { ...result, data: result.data.map((p) => ({ ...toPublicProperty(p), landlordRating: ratings.get(p.landlordId) ?? null })) };
   }
 
   @Get('my')
@@ -118,6 +127,7 @@ export class PropertiesController {
   }
 
   @Get(':id')
+  @Sees('properties', { item: 'home' })
   @ApiOperation({ summary: 'Get property by ID' })
   @ApiResponse({
     status: 200,
@@ -129,22 +139,34 @@ export class PropertiesController {
     const property = await this.propertiesService.findById(id);
     const isAdmin = user.role === ROLE.ADMIN;
     const isOwner = property.landlord?.userId === user.id;
-    if (isAdmin || isOwner) return property;
+    if (isAdmin || isOwner) return (await this.propertiesService.withNames([property]))[0];
+    // The agent who listed a home, or looks after it, sees it before it's live too.
+    if (user.role === ROLE.AGENT && (await this.agents.homesOf(user.id)).includes(id)) return property;
 
     // Drafts / pending / inactive listings are visible to their owner and
     // admins only. Rented ones stay readable (tenants' booking pages).
     if (
-      property.status !== PropertyStatus.PUBLISHED &&
-      property.status !== PropertyStatus.RENTED
+      property.status !== PropertyStatus.RENTED &&
+      (property.status !== PropertyStatus.PUBLISHED || property.landlord?.user?.banned)
     ) {
       throw new NotFoundException('Property not found');
     }
+    if (user.role === ROLE.TENANT) void this.propertiesService.seen(id, user.id).catch(() => undefined);
     return toPublicProperty(property);
+  }
+
+  @Get(':id/figures')
+  @Sees('properties', { item: 'home' })
+  @Roles([ROLE.LANDLORD, ROLE.ADMIN])
+  @OwnsProperty('property', 'id')
+  @ApiOperation({ summary: 'Views this month, saves and waiting requests' })
+  figures(@Param('id', ParseUUIDPipe) id: string) {
+    return this.propertiesService.figures(id);
   }
 
   @Put(':id')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty('property', 'id')
+  @OwnsProperty('property', 'id', true)
   @ApiOperation({ summary: 'Update property' })
   @ApiResponse({
     status: 200,
@@ -155,18 +177,19 @@ export class PropertiesController {
   async update(
     @Param('id') id: string,
     @Body() dto: UpdatePropertyDto,
+    @CurrentUser() user: Users,
   ) {
-    return this.propertiesService.update(id, dto);
+    return this.propertiesService.update(id, dto, user.role === ROLE.ADMIN ? undefined : user.id);
   }
 
   @Put(':id/publish')
-  @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty('property', 'id')
+  @Roles([ROLE.LANDLORD, ROLE.AGENT])
+  @OwnsProperty('property', 'id', true)
   @ApiOperation({ summary: 'Publish property' })
   @ApiResponse({ status: 200, description: 'Property published successfully' })
   @ApiResponse({ status: 404, description: 'Property not found' })
-  async publish(@Param('id') id: string) {
-    return this.propertiesService.publish(id);
+  async publish(@Param('id') id: string, @CurrentUser() user: Users) {
+    return this.propertiesService.publish(id, user);
   }
 
   @Put(':id/archive')
@@ -181,7 +204,7 @@ export class PropertiesController {
 
   @Delete(':id')
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
-  @OwnsProperty('property', 'id')
+  @OwnsProperty('property', 'id', true)
   @ApiOperation({ summary: 'Delete property' })
   @ApiResponse({ status: 200, description: 'Property deleted successfully' })
   @ApiResponse({ status: 404, description: 'Property not found' })

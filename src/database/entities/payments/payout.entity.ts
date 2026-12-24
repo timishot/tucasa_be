@@ -94,6 +94,10 @@ export class Payout {
   @JoinColumn({ name: 'approvedBy' })
   approvedByUser: Users;
 
+  /** The bank account it went to ("058:0123456789"), empty when they had none. Null on payouts from before we kept it. */
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  toAccount: string | null;
+
   @Column({ type: 'jsonb', nullable: true })
   gatewayResponse: Record<string, any>;
 

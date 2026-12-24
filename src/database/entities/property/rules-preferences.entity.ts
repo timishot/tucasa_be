@@ -124,6 +124,24 @@ export class RulesPreferences {
   @Column({ type: 'text', nullable: true })
   additionalRules: string;
 
+  /** More than one kind of tenant. Empty means the single `tenantType`. */
+  @Column({ type: 'jsonb', nullable: true })
+  tenantTypes: TenantType[] | null;
+
+  /** Documents they'd like but don't insist on, by the names above. */
+  @Column({ type: 'jsonb', nullable: true })
+  optionalDocuments: string[] | null;
+
+  /** Their own guarantor form, for tenants to fill in. */
+  @Column({ type: 'text', nullable: true })
+  guarantorFormUrl: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  rulesFileUrl: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  rulesFileName: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

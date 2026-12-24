@@ -1,4 +1,5 @@
 // modules/landlords/landlords.controller.ts
+import { Sees } from '@/modules/staff/staff-can';
 import {
   Body,
   Controller,
@@ -19,6 +20,7 @@ import { LandlordsService } from './landlords.service';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { Users, Role } from '@/database/entities';
 import {
+  BusinessDto,
   CreateLandlordDto,
   UpdateLandlordDto,
   LandlordResponseDto,
@@ -76,6 +78,7 @@ export class LandlordsController {
   }
 
   @Get(':id')
+  @Sees('landlords', { item: 'landlord' })
   @ApiOperation({ summary: 'Get landlord by ID' })
   @ApiResponse({
     status: 200,
@@ -105,6 +108,13 @@ export class LandlordsController {
     return this.landlordsService.findAll(page, limit, status as any);
   }
 
+  @Put('profile/business')
+  @Roles([ROLE.LANDLORD, ROLE.AGENT])
+  @ApiOperation({ summary: "Change my agency's details" })
+  updateBusiness(@CurrentUser() user: Users, @Body() dto: BusinessDto) {
+    return this.landlordsService.updateBusiness(user.id, dto);
+  }
+
   @Put('profile')
   @Roles([ROLE.LANDLORD, ROLE.AGENT])
   @ApiOperation({ summary: 'Update own landlord profile' })
@@ -131,75 +141,5 @@ export class LandlordsController {
     };
 
     return this.landlordsService.updateSelf(landlord.id, allowedUpdates);
-  }
-
-  @Put(':id')
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({ summary: 'Update any landlord (Admin only)' })
-  @ApiResponse({
-    status: 200,
-    description: 'Landlord updated successfully',
-    type: LandlordResponseDto,
-  })
-  @ApiResponse({ status: 404, description: 'Landlord not found' })
-  async update(
-    @Param('id') id: string,
-    @Body() dto: UpdateLandlordDto,
-    @CurrentUser() user: Users,
-  ) {
-    return this.landlordsService.updateByAdmin(id, dto, user);
-  }
-
-  @Put(':id/approve')
-  @Roles([ROLE.ADMIN])
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Approve landlord (Admin only)' })
-  @ApiResponse({
-    status: 200,
-    description: 'Landlord approved successfully',
-    type: LandlordResponseDto,
-  })
-  @ApiResponse({ status: 404, description: 'Landlord not found' })
-  async approve(@Param('id') id: string, @CurrentUser() user: Users) {
-    return this.landlordsService.approve(id, user.id);
-  }
-
-  @Put(':id/suspend')
-  @Roles([ROLE.ADMIN])
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Suspend landlord (Admin only)' })
-  @ApiResponse({
-    status: 200,
-    description: 'Landlord suspended successfully',
-    type: LandlordResponseDto,
-  })
-  @ApiResponse({ status: 404, description: 'Landlord not found' })
-  async suspend(@Param('id') id: string, @CurrentUser() user: Users) {
-    return this.landlordsService.suspend(id, user.id);
-  }
-
-  @Put(':id/activate')
-  @Roles([ROLE.ADMIN])
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Activate landlord (Admin only)' })
-  @ApiResponse({
-    status: 200,
-    description: 'Landlord activated successfully',
-    type: LandlordResponseDto,
-  })
-  @ApiResponse({ status: 404, description: 'Landlord not found' })
-  async activate(@Param('id') id: string, @CurrentUser() user: Users) {
-    return this.landlordsService.activate(id, user.id);
-  }
-
-  @Delete(':id')
-  @Roles([ROLE.ADMIN])
-  @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete landlord (Admin only)' })
-  @ApiResponse({ status: 204, description: 'Landlord deleted successfully' })
-  @ApiResponse({ status: 404, description: 'Landlord not found' })
-  async delete(@Param('id') id: string) {
-    await this.landlordsService.delete(id);
-    return;
   }
 }

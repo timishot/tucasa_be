@@ -21,18 +21,38 @@ export const CREDIT_DAYS = 30;
 export const CHECKIN_OPENS_MIN = 30;
 /** The tenant has this long to answer "Did you see the home?". */
 export const TENANT_ANSWER_HOURS = 24;
+/** If the host isn't there this long after the visit was due, the tenant can say so and is refunded. */
+export const HOST_LATE_MIN = 30;
+/** The host has this long to say they were there. */
+export const HOST_ANSWER_HOURS = 24;
+/** This many missed visits in 90 days pauses bookings with that landlord or agent. */
+export const MISSES_TO_PAUSE = 3;
+export const MISS_DAYS = 90;
+
 /** An unpaid time is held this long, then goes back to everyone else. */
 export const HOLD_MINUTES = 30;
 /** A home with this many paid viewings in 30 days and no rental is flagged. */
 export const FLAG_VIEWINGS = 8;
 export const FLAG_DAYS = 30;
+/** How long a landlord or agent has to ask us to look again at a home we kept down. */
+export const LOOK_AGAIN_DAYS = 14;
+
+/** We decide on an extra-charge report within this many working days. */
+export const REPORT_WORKING_DAYS = 3;
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const LAGOS_OFFSET_MS = HOUR;
+export const LAGOS_OFFSET_MS = HOUR;
 
-export function isFeeChoice(kobo: number): boolean {
-  return (FEE_CHOICES_KOBO as readonly number[]).includes(kobo);
+/** Naira. Free, ₦2,000, ₦3,000, ₦5,000, or steps of ₦2,500 where Settings allows a higher fee. */
+export const feeChoices = (highest: number): number[] =>
+  highest <= 5000 ? FEE_CHOICES_KOBO.map((k) => k / 100) : Array.from({ length: Math.floor(highest / 2500) + 1 }, (_, i) => i * 2500);
+
+/** Every fee that can be picked somewhere. */
+export const ANY_FEE_KOBO = [...new Set([5000, 7500, 10_000].flatMap(feeChoices))].map((n) => n * 100);
+
+export function isFeeChoice(kobo: number, highest = 5000): boolean {
+  return feeChoices(highest).includes(kobo / 100);
 }
 
 export function splitFee(feeKobo: number) {
@@ -64,6 +84,11 @@ export function endOfLagosDay(d: Date): Date {
   return new Date(local.getTime() - LAGOS_OFFSET_MS);
 }
 
+/** From 30 minutes after the visit was due. */
+export function canSayHostMissed(startsAt: Date, now: Date): boolean {
+  return now.getTime() >= startsAt.getTime() + HOST_LATE_MIN * 60_000;
+}
+
 export type CheckinWindow = 'not_yet' | 'open' | 'closed';
 
 /** Check in opens 30 minutes before the visit and closes at the end of that day. */
@@ -80,11 +105,12 @@ export function newCheckinCode(rand: () => number = Math.random): string {
 
 /**
  * What comes off the service fee when a tenant rents: the smallest of what
- * they paid for viewings in the 30 days before, ₦5,000, and half the fee.
+ * they paid for viewings in the 30 days before, the highest inspection fee
+ * where the home is (₦5,000 unless Settings says more), and half the fee.
  */
-export function viewingCredit(paidFeesKobo: number[], serviceFeeKobo: number): number {
+export function viewingCredit(paidFeesKobo: number[], serviceFeeKobo: number, mostKobo: number = MAX_FEE_KOBO): number {
   const paid = paidFeesKobo.reduce((a, b) => a + b, 0);
-  return Math.max(0, Math.min(paid, MAX_FEE_KOBO, Math.floor(serviceFeeKobo / 2)));
+  return Math.max(0, Math.min(paid, mostKobo, Math.floor(serviceFeeKobo / 2)));
 }
 
 /** 8+ paid viewings in 30 days with no rental flags the home. */
@@ -119,6 +145,15 @@ const toMin = (hhmm: string) => {
  * full slots, anything under the notice and anything after `until` (the end
  * of their 7-day approval).
  */
+/** Days the host usually shows homes but has marked as away, up to the end of the approval. */
+export function awayDays(s: ViewingScheduleShape, now: Date, until: Date | null): string[] {
+  const day = (d: Date) => new Date(d.getTime() + LAGOS_OFFSET_MS).toISOString().slice(0, 10);
+  const last = new Date(Math.min(now.getTime() + s.daysAhead * DAY, until?.getTime() ?? Infinity));
+  return s.blockedDates
+    .filter((d) => d >= day(now) && d <= day(last) && s.weeklyHours.some((w) => w.day === new Date(d).getUTCDay()))
+    .sort();
+}
+
 export function openSlots(
   s: ViewingScheduleShape,
   now: Date,
@@ -146,3 +181,14 @@ export function openSlots(
   }
   return out;
 }
+
+/** Every day from one to the other, both included, up to `most`. Empty when they're the wrong way round. */
+export function daysFrom(from: string, to: string, most = 92): string[] {
+  const out: string[] = [];
+  for (let t = Date.parse(from); t <= Date.parse(to) && out.length < most; t += DAY) out.push(new Date(t).toISOString().slice(0, 10));
+  return out;
+}
+
+/** The time closest to one that can't happen any more. */
+export const closestTo = (when: Date, slots: Date[]): Date | null =>
+  slots.reduce<Date | null>((best, t) => (!best || Math.abs(t.getTime() - when.getTime()) < Math.abs(best.getTime() - when.getTime()) ? t : best), null);

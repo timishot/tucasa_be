@@ -1,5 +1,7 @@
 // common/dto/amenities.dto.ts
 import {
+  ArrayMaxSize,
+  MaxLength,
   IsEnum,
   IsOptional,
   IsBoolean,
@@ -94,6 +96,13 @@ export class CreateAmenitiesDto {
   @IsArray()
   @IsString({ each: true })
   accessibility?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(60)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  features?: string[];
 }
 
 export class UpdateAmenitiesDto {
@@ -176,6 +185,13 @@ export class UpdateAmenitiesDto {
   @IsArray()
   @IsString({ each: true })
   accessibility?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(60)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  features?: string[];
 }
 
 export class AmenitiesResponseDto {
