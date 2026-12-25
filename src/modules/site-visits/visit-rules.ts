@@ -1,8 +1,9 @@
 // modules/site-visits/visit-rules.ts: when TuCasa can visit a home and who goes, as plain functions.
 // Days are "2026-12-19" and times "10:00", both in Nigeria, one hour ahead of UTC all year.
 import type { WeeklyTimes } from '@entities/staff/staff-member.entity';
-import type { DayPart } from '@entities/site-visit/site-visit.entity';
+import type { DayPart, SiteVisit } from '@entities/site-visit/site-visit.entity';
 import { addDays, dayOf } from '@/modules/booking/tenancy';
+import { LIVING_CHECKS } from '@/modules/living/living-rules';
 
 export const CHECK_MINUTES = 30;
 /** Filling in the listing with the landlord takes longer. */
@@ -112,8 +113,9 @@ interface Listed {
   amenities?: { hasWifi?: boolean; hasElectricity?: boolean; hasWater?: boolean; hasAirConditioning?: boolean } | null;
 }
 
-/** What to look at in this home: always the basics, then what the listing promises. */
-export function checksFor(p: Listed): { key: string; label: string }[] {
+/** What to look at in this home: always the basics, then what the listing promises. A live home is only looked at for what it's like there. */
+export function checksFor(p: Listed, kind: SiteVisit['kind'] = 'check'): { key: string; label: string }[] {
+  if (kind === 'again') return [{ key: 'address', label: 'Address matches the pin' }, ...(p.amenities?.hasWater ? [{ key: 'water', label: 'Running water, as listed' }] : []), ...LIVING_CHECKS];
   const n = (x: number | null | undefined, one: string) => (x ? `${x} ${one}${x === 1 ? '' : 's'}` : '');
   const rooms = [n(Number(p.spaceOverview?.numberOfBedrooms) || 0, 'bedroom'), n(p.area?.bathroomNumber, 'bathroom')].filter(Boolean).join(', ');
   const a = p.amenities;
@@ -127,6 +129,7 @@ export function checksFor(p: Listed): { key: string; label: string }[] {
     ...(a?.hasAirConditioning ? [{ key: 'ac', label: 'Air conditioning works, as listed' }] : []),
     { key: 'safe', label: 'Doors, locks and wiring are safe' },
     { key: 'empty', label: 'Empty, no one living there' },
+    ...LIVING_CHECKS,
   ];
 }
 

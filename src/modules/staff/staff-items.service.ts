@@ -42,6 +42,7 @@ const FIND: Partial<Record<StaffItem, string>> = {
   pause: `SELECT ${PERSON} AS name, ${LANDLORD_ZONES_OF_USER} AS zones FROM "visit_pauses" a JOIN "user" u ON u."id" = a."hostUserId" WHERE a."id" = $1`,
   repair: `SELECT ${HOME}, ${ZONE} FROM "repairs" r JOIN "property" p ON p."id" = r."propertyId" WHERE r."id" = $1`,
   review: `SELECT ${HOME}, ${ZONE} FROM "review_reports" r JOIN "review" w ON w."id" = r."reviewId" JOIN "property" p ON p."id" = w."propertyId" WHERE r."id" = $1`,
+  living: `SELECT ${HOME}, ${ZONE} FROM "living_mismatches" m JOIN "property" p ON p."id" = m."propertyId" WHERE m."id" = $1`,
   staff: `SELECT ${PERSON} AS name, '{}'::text[] AS zones FROM "user" u WHERE u."id" = $1`,
   area: `SELECT a."name", '{}'::text[] AS zones FROM "open_areas" a WHERE a."id" = $1`,
 };

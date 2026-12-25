@@ -51,6 +51,8 @@ export class HomeReviewService {
     const good = this.goodVisit(home, visits);
     const open = visits.find((v) => OPEN_VISIT.includes(v.status)) ?? null;
     const show = open ?? good ?? visits[0] ?? null;
+    const asked = visits.find((v) => v.status === S.DONE && v.neighbour) ?? null;
+    const asker = asked && (await this.staff.person(asked.staffId));
     return {
       id: home.id,
       status: home.status,
@@ -61,6 +63,9 @@ export class HomeReviewService {
       changesAskedAt: home.changesAskedAt,
       changesNeedVisit: home.changesNeedVisit,
       turnedDownFor: home.turnedDownFor,
+      living: home.living,
+      /** What a neighbour said the last time we asked one. Another visit may be on its way. */
+      neighbour: asked && { by: asker?.user ? personName(asker.user) : null, light: asked.neighbour!.light, rain: asked.neighbour!.rain },
       landlord: { userId: home.landlord.userId, name: personName(home.landlord.user), email: checks.email, phone: checks.phone, identity: checks.identity },
       listedBy: lister && { userId: lister.id, name: personName(lister), landlordApprovedAt: home.landlordApprovedAt, landlordChecks: works?.checksListings ?? true },
       agent: runs && { name: runs.name, pct: runs.commissionPct },

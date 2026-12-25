@@ -14,7 +14,7 @@ const MOST_IN_A_FILE = 10_000;
 const GROUPS: Record<NonNullable<ActivityQueryDto['group']>, string[]> = {
   money: ['money', 'payment', 'allocation', 'payout', 'refund', 'refund_case'],
   homes: ['home', 'visit', 'flag', 'charge_report', 'inspection', 'missed', 'repair'],
-  people: ['user', 'landlord', 'agent', 'agent_request', 'assignment', 'code', 'pause', 'review', 'report', 'help', 'booking'],
+  people: ['user', 'landlord', 'agent', 'agent_request', 'assignment', 'code', 'pause', 'review', 'living', 'report', 'help', 'booking'],
   staff: ['staff', 'area', 'setting', 'export'],
 };
 

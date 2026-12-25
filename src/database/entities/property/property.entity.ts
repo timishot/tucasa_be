@@ -19,6 +19,7 @@ import { RulesPreferences } from './rules-preferences.entity';
 import { Media } from './media.entity';
 import { Landlord } from '@entities/landlord/landlord.entity';
 import { Booking } from '@entities/booking/booking.entity';
+import type { Living } from '@/modules/living/living-rules';
 
 export enum PropertyStatus {
   DRAFT = 'draft',
@@ -308,6 +309,10 @@ export class Property {
   /** The gate moved on a home TuCasa already checked. Tenants see the old spot until Ops looks. */
   @Column({ type: 'jsonb', nullable: true })
   newPin: NewPin | null;
+
+  /** What its landlord says about light, heavy rain and water. Tenants read it through /properties/:id/living. */
+  @Column({ type: 'jsonb', nullable: true })
+  living: Living | null;
 
   /** What its agent wants to change while it's live, waiting for the landlord. */
   @Column({ type: 'jsonb', nullable: true })

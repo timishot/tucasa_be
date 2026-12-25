@@ -51,7 +51,7 @@ export function toPublicLandlord(landlord: any) {
 const roughly = (n: unknown) => (typeof n === 'number' ? Math.round(n * 200) / 200 : n);
 
 /** Between TuCasa and the landlord: nobody else sees these. */
-const PRIVATE_TO_HOME = ['flat', 'zoneId', 'sentAt', 'changesAsked', 'changesAskedAt', 'changesNeedVisit', 'turnedDownFor', 'visitNudges', 'removedAt', 'agentChecks', 'listedById', 'forLandlordSince', 'landlordApprovedAt', 'sentBackAt', 'sentBackAbout', 'sentBackNote', 'landlordNudges', 'forIdCheckSince', 'newPin', 'agentChange', 'verifiedBy', 'takenFromId', 'takenAt', 'listForMe', 'filledById', 'filledAt', 'forYesSince', 'yesTextedAt', 'yesHow', 'papers'];
+const PRIVATE_TO_HOME = ['flat', 'zoneId', 'sentAt', 'changesAsked', 'changesAskedAt', 'changesNeedVisit', 'turnedDownFor', 'visitNudges', 'removedAt', 'agentChecks', 'listedById', 'forLandlordSince', 'landlordApprovedAt', 'sentBackAt', 'sentBackAbout', 'sentBackNote', 'landlordNudges', 'forIdCheckSince', 'newPin', 'agentChange', 'verifiedBy', 'takenFromId', 'takenAt', 'listForMe', 'filledById', 'filledAt', 'forYesSince', 'yesTextedAt', 'yesHow', 'papers', 'living'];
 
 /** A property with its landlord reduced to the public view. */
 export function toPublicProperty<T extends { landlord?: any; latitude?: any; longitude?: any }>(property: T): T {

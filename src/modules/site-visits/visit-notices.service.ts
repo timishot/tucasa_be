@@ -49,6 +49,9 @@ export class VisitNoticesService {
     return agentId && agentId !== p.landlord.userId ? { id: agentId, path: `/properties/${p.id}/visit` } : { id: p.landlord.userId, path: `/landlord/listings/${p.id}/visit` };
   }
 
+  /** An agent looks after it now. */
+  runBy = async (propertyId: string): Promise<string | null> => (await this.agents.agentLookingAfter(propertyId))?.userId ?? null;
+
   private async tellHost(p: Property, t: Text): Promise<void> {
     const host = await this.hostOf(p);
     await this.notifications.tell(host.id, { key: t.key, text: t.text, link: { label: t.label ?? 'See the visit', href: host.path }, hosts: true, sms: t.sms });
@@ -85,6 +88,10 @@ export class VisitNoticesService {
   /** "3-bed bungalow in Ijapo", or the street while a home we're going to fill in has nothing else. */
   private spot = (v: SiteVisit, p: Property) => (v.kind === 'listing' ? [p.address, p.lga].filter(Boolean).join(', ') || theHome(p) : theHome(p));
 
+  /** After a visit that didn't happen. TuCasa finds the next time itself when the home is already live. */
+  private next = (v: SiteVisit) => (v.kind === 'again' ? "There's nothing for you to do." : 'Pick another time. Your home keeps its place in the queue.');
+  private button = (v: SiteVisit) => (v.kind === 'again' ? 'See the visit' : 'Pick a new time');
+
   booked(v: SiteVisit, o: { fromSuggestion?: boolean; moved?: boolean } = {}) {
     return this.quietly('Visit booked', async () => {
       const [p, who] = [await this.home(v.propertyId), await this.who(v.staffId)];
@@ -92,6 +99,8 @@ export class VisitNoticesService {
       const at = this.spot(v, p);
       const words = v.kind === 'listing'
         ? `${o.moved ? `Your visit is now on ${when}. ${who} comes to ${at}` : `Booked. ${who} comes to ${at} on ${when}`} to list your home. Have your ID, house papers and bank details ready.`
+        : v.kind === 'again' && !o.moved
+        ? `TuCasa is coming to look at ${theHome(p)} again on ${when}. ${who} checks the outside, the drains and the gate. Your home stays live.`
         : o.moved
         ? `Your TuCasa visit to ${theHome(p)} is now on ${when}. ${who} comes to check it.`
         : o.fromSuggestion
@@ -136,7 +145,8 @@ export class VisitNoticesService {
   suggested(v: SiteVisit) {
     return this.quietly('Suggested time', async () => {
       const p = await this.home(v.propertyId);
-      await this.tellStaff(await this.staff.leadsOf(v.zoneId), 'Someone suggested a visit time', `None of the open times worked for ${theHome(p)}. Pick a time within a day.`, '/visits');
+      const again = v.kind === 'again';
+      await this.tellStaff(await this.staff.leadsOf(v.zoneId), again ? 'Support asked for another visit' : 'Someone suggested a visit time', `${again ? `Support wants another look at ${theHome(p)}.` : `None of the open times worked for ${theHome(p)}.`} Pick a time within a day.`, '/visits');
     });
   }
 
@@ -152,8 +162,8 @@ export class VisitNoticesService {
     return this.quietly('Nobody free', async () => {
       const p = await this.home(v.propertyId);
       const when = v.startsAt ? `on ${whenInLagos(v.startsAt)}` : 'when you suggested';
-      const words = `Nobody from TuCasa is free ${when}, so your visit to ${theHome(p)} is cancelled. Pick another time. Your home keeps its place in the queue.`;
-      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:nobody`, text: words, label: 'Pick a new time', sms: words }), this.textShower(v, `The visit to ${theHome(p)} ${when} is cancelled.`)]);
+      const words = `Nobody from TuCasa is free ${when}, so your visit to ${theHome(p)} is cancelled. ${this.next(v)}`;
+      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:nobody`, text: words, label: this.button(v), sms: words }), this.textShower(v, `The visit to ${theHome(p)} ${when} is cancelled.`)]);
     });
   }
 
@@ -162,8 +172,8 @@ export class VisitNoticesService {
     return this.quietly('Called off', async () => {
       const p = await this.home(v.propertyId);
       const when = v.startsAt ? ` on ${whenInLagos(v.startsAt)}` : '';
-      const words = `TuCasa can't make the visit to ${theHome(p)}${when}. ${why} Pick another time. Your home keeps its place in the queue.`;
-      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:called-off`, text: words, label: 'Pick a new time', sms: words }), this.textShower(v, `The visit to ${theHome(p)}${when} is cancelled.`), this.staffFreed(v, why)]);
+      const words = `TuCasa can't make the visit to ${theHome(p)}${when}. ${why} ${this.next(v)}`;
+      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:called-off`, text: words, label: this.button(v), sms: words }), this.textShower(v, `The visit to ${theHome(p)}${when} is cancelled.`), this.staffFreed(v, why)]);
     });
   }
 
@@ -188,8 +198,8 @@ export class VisitNoticesService {
   missed(v: SiteVisit) {
     return this.quietly('Missed visit', async () => {
       const [p, who] = [await this.home(v.propertyId), await this.who(v.staffId)];
-      const words = `${first(who)} couldn't get in to ${theHome(p)} on ${whenInLagos(v.startsAt!)}. Pick a new time. It can't go live until TuCasa has seen it.`;
-      await this.tellHost(p, { key: `site-visit:${v.id}:missed`, text: words, label: 'Pick a new time', sms: words });
+      const words = `${first(who)} couldn't get in to ${theHome(p)} on ${whenInLagos(v.startsAt!)}. ${v.kind === 'again' ? 'We will find another time.' : "Pick a new time. It can't go live until TuCasa has seen it."}`;
+      await this.tellHost(p, { key: `site-visit:${v.id}:missed`, text: words, label: this.button(v), sms: words });
     });
   }
 

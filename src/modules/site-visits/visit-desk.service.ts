@@ -18,8 +18,8 @@ import { StaffService } from '@/modules/staff/staff.service';
 import { covers, powersOf, roleName, zonesSeen } from '@/modules/staff/staff-powers';
 import { VisitNoticesService } from './visit-notices.service';
 import { VisitRotaService } from './visit-rota.service';
-import { toBeListed, visitFor } from './site-visits.service';
-import { at, checksFor, dayIn, mondayOf, notConfirmed, TIME } from './visit-rules';
+import { stillWanted, toBeListed, visitFor } from './site-visits.service';
+import { at, CHECK_MINUTES, checksFor, dayIn, mondayOf, notConfirmed, TIME } from './visit-rules';
 
 export const MAX_VISIT_PHOTOS = 20;
 const HOME = ['property', 'property.landlord', 'property.landlord.user', 'property.amenities', 'property.spaceOverview', 'property.area'];
@@ -77,8 +77,9 @@ export class VisitDeskService {
       cancelReason: v.cancelReason,
       result: v.result,
       checks: v.checks,
+      neighbour: v.neighbour,
       createdAt: v.createdAt,
-      ...(o.full && { toCheck: checksFor(p), photos: await this.photos.links(v.photos) }),
+      ...(o.full && { toCheck: checksFor(p, v.kind), photos: await this.photos.links(v.photos) }),
     };
   }
 
@@ -246,6 +247,20 @@ export class VisitDeskService {
     return this.view(v);
   }
 
+  /** Support wants a live home looked at once more. A lead answers it like a suggested time. */
+  async lookAgain(user: Pick<Users, 'id'>, home: Property, note: string): Promise<SiteVisit> {
+    const { zoneId } = home;
+    if (!zoneId) throw new BadRequestException("We can't tell which zone this home is in. Fix its address first.");
+    if (!stillWanted({ kind: 'again', property: home })) throw new BadRequestException("This home isn't live any more");
+    const shownBy = (await this.notices.runBy(home.id)) ? 'agent' : 'landlord';
+    const visit = await this.rota.one(async (m) => {
+      if (await m.exists(SiteVisit, { where: { propertyId: home.id, status: In(OPEN_VISIT) } })) throw new ConflictException('A visit to this home is already being arranged');
+      return m.save(SiteVisit, m.create(SiteVisit, { propertyId: home.id, zoneId, status: S.SUGGESTED, kind: 'again', minutes: CHECK_MINUTES, bookedById: user.id, shownBy, note }));
+    });
+    void this.notices.suggested(visit);
+    return visit;
+  }
+
   // ─── Going ───────────────────────────────────────────────
 
   private async mineToDo(user: Users, id: string, from: S[]): Promise<{ me: StaffMember; v: SiteVisit }> {
@@ -304,7 +319,7 @@ export class VisitDeskService {
   /** What they found. The home still waits for someone to approve it. */
   async record(user: Users, id: string, dto: RecordVisitDto, files: UploadedDocument[] = []) {
     const { me, v } = await this.mineToDo(user, id, [S.STARTED]);
-    const wanted = checksFor(v.property!);
+    const wanted = checksFor(v.property!, v.kind);
     const said = new Map(dto.checks.map((c) => [c.key, c]));
     if (wanted.some((c) => !said.has(c.key))) throw new BadRequestException('Answer every check first');
     if (wanted.some((c) => !said.get(c.key)!.ok && !said.get(c.key)!.note)) throw new BadRequestException("Say what's wrong for each check that didn't pass");
@@ -312,7 +327,7 @@ export class VisitDeskService {
     const checks = wanted.map((c) => ({ ...c, ok: said.get(c.key)!.ok, ...(said.get(c.key)!.note && { note: said.get(c.key)!.note }) }));
     const photos = await this.photos.keep(`site-visits/${v.id}`, files);
     try {
-      const out = await this.step(v, [S.STARTED], { status: S.DONE, endedAt: new Date(), checks, photos, result: dto.note || null, seenLat: dto.lat ?? null, seenLng: dto.lng ?? null });
+      const out = await this.step(v, [S.STARTED], { status: S.DONE, endedAt: new Date(), checks, neighbour: dto.neighbour ?? null, photos, result: dto.note || null, seenLat: dto.lat ?? null, seenLng: dto.lng ?? null });
       await this.log(me, v, `Checked the home: ${checks.filter((c) => c.ok).length} of ${checks.length} passed`);
       return out;
     } catch (err) {

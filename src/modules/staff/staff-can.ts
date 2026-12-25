@@ -25,6 +25,7 @@ export type StaffItem =
   | 'pause'
   | 'repair'
   | 'review'
+  | 'living'
   | 'staff'
   | 'area'
   | 'setting';

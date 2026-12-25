@@ -50,6 +50,20 @@ export class Review {
   @Column({ type: 'smallint', nullable: true })
   repairs: number | null;
 
+  /** What it's like to live there. Only asked once they do, and only ever shown added up with other tenants' answers. */
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  light: string | null;
+
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  rain: string | null;
+
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  water: string | null;
+
+  /** Coming home after dark. */
+  @Column({ type: 'varchar', length: 10, nullable: true })
+  safe: string | null;
+
   @Column({ length: 2000 })
   body: string;
 

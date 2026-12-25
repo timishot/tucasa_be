@@ -352,7 +352,7 @@ export class ListingFlowService {
     if (!isLandlord && !works) throw new ForbiddenException("This landlord hasn't let you list homes");
     const copyId = await this.ds.transaction(async (m) => {
       const copy = await m.save(Property, m.create(Property, {
-        landlordId: home.landlordId, status: P.DRAFT, title: as.title || home.title, flat: as.flat ?? null, address: home.address, street: home.street, lga: home.lga, state: home.state, country: home.country, zipCode: home.zipCode,
+        landlordId: home.landlordId, status: P.DRAFT, living: home.living, title: as.title || home.title, flat: as.flat ?? null, address: home.address, street: home.street, lga: home.lga, state: home.state, country: home.country, zipCode: home.zipCode,
         latitude: home.latitude, longitude: home.longitude, propertyType: home.propertyType, listingType: home.listingType, price: home.price, currency: home.currency, period: home.period,
         listedById: isLandlord ? null : by.id,
       }));

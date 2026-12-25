@@ -18,6 +18,7 @@ import { ListForMeService } from './list-for-me.service';
 import { ListingFlowService } from './listing-flow.service';
 import { AgreementsModule } from '@/modules/agreements/agreements.module';
 import { NotificationsModule } from '@/modules/notifications/notifications.module';
+import { LivingModule } from '@/modules/living/living.module';
 import { ReviewsModule } from '@/modules/reviews/reviews.module';
 import { LandlordsModule } from '@/modules/landords/landlords.module';
 
@@ -38,6 +39,7 @@ import { LandlordsModule } from '@/modules/landords/landlords.module';
     StaffModule,
     MailModule,
     ReviewsModule,
+    LivingModule,
   ],
   controllers: [PropertiesController, ListingFlowController],
   providers: [PropertiesService, ListingFlowService, ListForMeService],

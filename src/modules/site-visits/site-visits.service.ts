@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, Not, Repository } from 'typeorm';
 import { Users } from '@database/entities';
 import { Property, PropertyStatus } from '@entities/property/property.entity';
 import { OPEN_VISIT, SiteVisit, SiteVisitStatus as S } from '@entities/site-visit/site-visit.entity';
@@ -20,6 +20,13 @@ export const toBeListed = (p: Pick<Waiting, 'status' | 'listForMe' | 'filledAt'>
 
 /** A home TuCasa still has to see or fill in, or one its landlord is still looking at. */
 export const waitsForVisit = (p: Waiting) => !p.removedAt && (p.status === PropertyStatus.PENDING || (p.status === PropertyStatus.DRAFT && !!p.forLandlordSince) || toBeListed(p));
+
+/** Support asked for another look at a home that's already live. */
+export const stillWanted = (v: Pick<SiteVisit, 'kind' | 'property'>) =>
+  v.kind === 'again' ? !v.property!.removedAt && [PropertyStatus.PUBLISHED, PropertyStatus.RENTED, PropertyStatus.INACTIVE].includes(v.property!.status) : waitsForVisit(v.property!);
+
+/** What the landlord sees of it only starts once there's a time. */
+const ARRANGED = [{ kind: Not('again' as const) }, { kind: 'again' as const, status: Not(S.SUGGESTED) }];
 
 /** What kind of visit it needs, and how long that takes. */
 export const visitFor = (p: Waiting): Pick<SiteVisit, 'kind' | 'minutes'> => (toBeListed(p) ? { kind: 'listing', minutes: LISTING_MINUTES } : { kind: 'check', minutes: CHECK_MINUTES });
@@ -48,7 +55,7 @@ export class SiteVisitsService {
   }
 
   private latest(propertyId: string): Promise<SiteVisit | null> {
-    return this.visits.findOne({ where: { propertyId }, order: { createdAt: 'DESC' } });
+    return this.visits.findOne({ where: ARRANGED.map((x) => ({ ...x, propertyId })), order: { createdAt: 'DESC' } });
   }
 
   private async zoneOf(home: Property) {
@@ -77,7 +84,7 @@ export class SiteVisitsService {
       showing: { name: showing.name, phone: showing.phone },
       suggestedDay: v.suggestedDay,
       suggestedPart: v.suggestedPart,
-      note: v.note,
+      note: v.kind === 'again' ? null : v.note,
       code: said ? v.code : null,
       onTheWayAt: v.onTheWayAt,
       missedReason: v.missedReason,
@@ -133,7 +140,7 @@ export class SiteVisitsService {
   /** The newest visit of each of these homes, for lists. */
   async briefly(propertyIds: string[]) {
     if (!propertyIds.length) return {};
-    const rows = await this.visits.find({ where: { propertyId: In(propertyIds) }, order: { createdAt: 'ASC' } });
+    const rows = await this.visits.find({ where: ARRANGED.map((x) => ({ ...x, propertyId: In(propertyIds) })), order: { createdAt: 'ASC' } });
     const people = await this.staff.people([...new Set(rows.map((v) => v.staffId).filter((x): x is string => !!x))]);
     const names = new Map(people.map((p) => [p.userId, personName(p.user)]));
     return Object.fromEntries(

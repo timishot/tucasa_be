@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
 import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Length, Max, MaxLength, Min, ValidateIf } from 'class-validator';
+import { LIGHT, NO_RAIN_YET, RAIN, SAFE, WATER } from '@/modules/living/living-rules';
 import { REPORT_DECISIONS, REPORT_REASONS, type ReportDecision, type ReportReason } from '@entities/review/review-report.entity';
 
 const Trim = () => Transform(({ value }) => (typeof value === 'string' ? value.trim() : value));
@@ -43,6 +44,22 @@ export class StayReviewDto extends ReviewDto {
 
   @Stars('how quickly they fix things')
   repairs: number;
+
+  @IsOptional()
+  @IsIn(LIGHT)
+  light?: string;
+
+  @IsOptional()
+  @IsIn([...RAIN, NO_RAIN_YET])
+  rain?: string;
+
+  @IsOptional()
+  @IsIn(WATER)
+  water?: string;
+
+  @IsOptional()
+  @IsIn(SAFE)
+  safe?: string;
 }
 
 export class ReviewReplyDto {

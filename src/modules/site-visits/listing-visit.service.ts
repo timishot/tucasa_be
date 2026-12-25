@@ -11,6 +11,7 @@ import type { UploadedDocument } from '@/common/utils/file-type';
 import { siteUrl } from '@/common/utils/site';
 import { MailService } from '@/modules/mail/mail.service';
 import { PrivatePhotosService } from '@/modules/minio/private-photos.service';
+import { allAnswered } from '@/modules/living/living-rules';
 import { theHome } from '@/modules/notifications/notification-words';
 import { ListForMeService } from '@/modules/properties/list-for-me.service';
 import { ListingFlowService } from '@/modules/properties/listing-flow.service';
@@ -85,7 +86,7 @@ export class ListingVisitService {
   }
 
   private missing(home: Property): string[] {
-    return [!home.listingType && 'the kind of home', !(Number(home.price) > 0) && 'the rent', !home.media?.imageUrls?.length && 'photos', home.latitude == null && 'the spot on the map'].filter((x): x is string => !!x);
+    return [!home.listingType && 'the kind of home', !(Number(home.price) > 0) && 'the rent', !home.media?.imageUrls?.length && 'photos', home.latitude == null && 'the spot on the map', !allAnswered(home.living) && 'light, heavy rain and water'].filter((x): x is string => !!x);
   }
 
   /** Their ID and a photo of them, taken there. Support checks both. */

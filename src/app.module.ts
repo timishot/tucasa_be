@@ -46,6 +46,7 @@ import { RenewalsModule } from '@/modules/renewals/renewals.module';
 import { CalendarModule } from '@/modules/calendar/calendar.module';
 import { StaffModule } from '@/modules/staff/staff.module';
 import { DeskModule } from '@/modules/desk/desk.module';
+import { LivingDeskModule } from '@/modules/living/living-desk.module';
 import { StaffTeamModule } from '@/modules/staff-team/staff-team.module';
 import { StaffMoneyModule } from '@/modules/staff-money/staff-money.module';
 import { ApprovalsModule } from '@/modules/approvals/approvals.module';
@@ -120,6 +121,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     ApprovalsModule,
     StaffTeamModule,
     DeskModule,
+    LivingDeskModule,
     StaffMoneyModule,
     PaymentsModule,
     FinanceModule,

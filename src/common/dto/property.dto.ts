@@ -1,6 +1,7 @@
 // common/dto/property.dto.ts
 import {
   IsEnum,
+  IsIn,
   IsOptional,
   IsString,
   MaxLength,
@@ -28,6 +29,22 @@ import { AmenitiesResponseDto } from './amenities.dto';
 import { RentalConditionsResponseDto } from './rental-conditions.dto';
 import { RulesPreferencesResponseDto } from './rules-preferences.dto';
 import { MediaResponseDto } from './media.dto';
+import { LIGHT, RAIN, WATER, type Light, type Rain, type Water } from '@/modules/living/living-rules';
+
+/** What the landlord says about living there. Sent whole; a draft may still miss some. */
+export class LivingDto {
+  @IsOptional()
+  @IsIn(LIGHT)
+  light?: Light | null;
+
+  @IsOptional()
+  @IsIn(RAIN)
+  rain?: Rain | null;
+
+  @IsOptional()
+  @IsIn(WATER)
+  water?: Water | null;
+}
 
 export class NearbyDto {
   @IsString()
@@ -141,6 +158,10 @@ export class CreatePropertyDto {
 }
 
 export class UpdatePropertyDto {
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => LivingDto)
+  living?: LivingDto;
 
 
   @IsOptional()

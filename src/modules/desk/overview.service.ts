@@ -254,7 +254,7 @@ export class OverviewService {
   }
 
   private async support(me: StaffMember, seen: string[] | null, city?: string) {
-    const [asks, reports, missed, caution, reviews, cases] = await Promise.all([
+    const [asks, reports, missed, caution, reviews, living, cases] = await Promise.all([
       this.help.list(me, { city }),
       this.help.reports(me, { city }),
       this.ds.query(
@@ -264,6 +264,7 @@ export class OverviewService {
       ),
       this.ds.query(`SELECT m."id", m."disputedAt" AS "at", ${homeAs()} AS "home" FROM "move_outs" m JOIN "bookings" b ON b."id" = m."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE m."disputedAt" IS NOT NULL AND m."decidedAt" IS NULL ${this.at(seen)}`, [seen]),
       this.ds.query(`SELECT r."id", r."createdAt" AS "at", ${homeAs()} AS "home" FROM "review_reports" r JOIN "review" w ON w."id" = r."reviewId" JOIN "property" p ON p."id" = w."propertyId" WHERE r."decidedAt" IS NULL ${this.at(seen)}`, [seen]),
+      this.ds.query(`SELECT m."id", m."createdAt" AS "at", ${homeAs()} AS "home" FROM "living_mismatches" m JOIN "property" p ON p."id" = m."propertyId" WHERE m."decidedAt" IS NULL ${this.at(seen)}`, [seen]),
       this.ds.query(`SELECT "id", "createdAt" AS "at", "reference" || CASE WHEN "status" = 'waiting' THEN ' is waiting for a second approver' ELSE ' is with Finance' END AS "detail" FROM "refund_cases" WHERE "openedById" = $1 AND "status" IN ('to_decide', 'waiting')`, [me.userId]),
     ]);
     const homes = (rows: any[]) => rows.map((r) => ({ at: r.at, id: r.id, detail: homeName(r.home) }));
@@ -273,6 +274,7 @@ export class OverviewService {
       queue('missed', homes(missed)),
       queue('caution', homes(caution)),
       queue('review_reports', homes(reviews)),
+      queue('living', homes(living)),
       me.role === 'support' ? queue('your_refund_cases', cases, { overdue: false }) : null,
     ];
   }

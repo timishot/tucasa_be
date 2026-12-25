@@ -1,6 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsISO8601, IsIn, IsLatitude, IsLongitude, IsObject, IsOptional, IsString, IsUUID, Length, Matches, MaxLength, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { CALLED, CANCEL_REASONS, DAY_PARTS, MISSED_REASONS, SHOWN_BY, type CancelReason, type DayPart, type MissedReason, type ShownBy } from '@entities/site-visit/site-visit.entity';
+import { LIGHT, RAIN, type Light, type Rain } from '@/modules/living/living-rules';
 import type { WeeklyTimes } from '@entities/staff/staff-member.entity';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
@@ -119,6 +120,17 @@ export class CheckDto {
   note?: string;
 }
 
+/** Null means there was no one to ask. */
+export class NeighbourDto {
+  @IsOptional()
+  @IsIn(LIGHT)
+  light: Light | null = null;
+
+  @IsOptional()
+  @IsIn(RAIN)
+  rain: Rain | null = null;
+}
+
 /** Sent with photos, so the checks arrive as text. */
 export class RecordVisitDto extends WhereDto {
   @Transform(({ value }) => {
@@ -129,6 +141,14 @@ export class RecordVisitDto extends WhereDto {
   @ArrayMaxSize(20)
   @ValidateNested({ each: true })
   checks: CheckDto[];
+
+  @IsOptional()
+  @Transform(({ value }) => {
+    const said = typeof value === 'string' ? safeJson(value) : value;
+    return said && typeof said === 'object' ? Object.assign(new NeighbourDto(), said) : said;
+  })
+  @ValidateNested()
+  neighbour?: NeighbourDto;
 
   @IsOptional()
   @Transform(trim)

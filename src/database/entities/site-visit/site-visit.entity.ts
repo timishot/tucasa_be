@@ -1,5 +1,6 @@
 import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
 import { Property } from '@entities/property/property.entity';
+import type { Neighbour } from '@/modules/living/living-rules';
 
 export const DAY_PARTS = ['morning', 'afternoon', 'late'] as const;
 export type DayPart = (typeof DAY_PARTS)[number];
@@ -60,9 +61,9 @@ export class SiteVisit {
   @Column({ type: 'varchar', length: 20 })
   status: SiteVisitStatus;
 
-  /** check: look at a listing. listing: fill it in with the landlord, which takes longer. */
+  /** check: look at a listing. listing: fill it in with the landlord, which takes longer. again: look at a live home once more. */
   @Column({ type: 'varchar', length: 10, default: 'check' })
-  kind: 'check' | 'listing';
+  kind: 'check' | 'listing' | 'again';
 
   @Column({ type: 'timestamptz', nullable: true })
   startsAt: Date | null;
@@ -142,6 +143,10 @@ export class SiteVisit {
 
   @Column({ type: 'jsonb', nullable: true })
   checks: VisitCheck[] | null;
+
+  /** What someone who lives close by said. */
+  @Column({ type: 'jsonb', nullable: true })
+  neighbour: Neighbour | null;
 
   @Column({ type: 'jsonb', nullable: true })
   photos: { key: string; type: string }[] | null;

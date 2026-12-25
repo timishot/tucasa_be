@@ -15,6 +15,8 @@ import { Landlord } from '@entities/landlord/landlord.entity';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
 import { Users } from '@database/entities';
 import { personName } from '@/common/utils/format';
+import { allAnswered } from '@/modules/living/living-rules';
+import { LivingService } from '@/modules/living/living.service';
 import { ListingFlowService } from './listing-flow.service';
 import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { takenDownHomes } from '@/modules/viewings/taken-down';
@@ -34,6 +36,7 @@ export class PropertiesService {
     private readonly landlordRepo: Repository<Landlord>,
     private readonly news: TenantNewsService,
     private readonly flow: ListingFlowService,
+    private readonly living: LivingService,
   ) {}
 
   /**
@@ -214,10 +217,14 @@ export class PropertiesService {
       property.newPin = { ...newPin, ...(nearby && { nearby }) };
     }
     const was = Number(property.price);
-    Object.assign(property, dto);
+    const { living, ...rest } = dto;
+    // Fields that weren't sent are undefined here. Copying those would blank them in the reply.
+    Object.assign(property, Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)));
+    if (living) property.living = { light: living.light ?? null, rain: living.rain ?? null, water: living.water ?? null, at: new Date().toISOString() };
     const saved = await this.propertyRepo.save(property);
     const now = Number(saved.price);
     if (was && now && was !== now) void this.news.priceChanged(id, was, now);
+    if (living) void this.living.settle(id);
     return saved;
   }
 
@@ -230,6 +237,10 @@ export class PropertiesService {
       throw new BadRequestException(
         'Cannot publish property. Please complete all required sections: Space Overview, Area, Amenities, Rental Conditions, Rules, and Media.',
       );
+    }
+    // Homes that were live before we asked can still go back up.
+    if (property.status === PropertyStatus.DRAFT && !allAnswered(property.living)) {
+      throw new BadRequestException({ code: 'LIVING_NEEDED', message: "Say what it's like there first: light, heavy rain and water." });
     }
     await this.flow.send(id, by);
     return this.findById(id);

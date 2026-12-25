@@ -12,6 +12,7 @@ import { MissedVisit } from '@entities/viewing/missed-visit.entity';
 import { Viewing, ViewingStatus } from '@entities/viewing/viewing.entity';
 import type { StayReviewDto, VisitReviewDto } from '@/common/dto/review.dto';
 import { stayOf } from '@/modules/booking/tenancy';
+import { LivingService } from '@/modules/living/living.service';
 import { stayReviewDue, visitReviewDue } from './review-rules';
 import { firstNameAndInitial, scoresOf, whenReviewed } from './review-words';
 
@@ -26,7 +27,10 @@ type HomeFacts = Pick<Property, 'id' | 'listingType' | 'lga'>;
 /** Tenants' reviews: writing them, and showing them on homes and to landlords. */
 @Injectable()
 export class ReviewsService {
-  constructor(private readonly ds: DataSource) {}
+  constructor(
+    private readonly ds: DataSource,
+    private readonly living: LivingService,
+  ) {}
 
   // ─── Tenants ─────────────────────────────────────────────
 
@@ -44,7 +48,9 @@ export class ReviewsService {
     if (!(await this.paidFor([b.id])).has(b.id) || b.status === BookingStatus.CANCELLED) throw new ForbiddenException("You can review a home after you've paid for it.");
     const kind = await this.dueFor(b);
     if (!kind) throw new ForbiddenException('You can review a home after your first month there.');
-    return this.post({ ...given, kind, viewingId: null, bookingId, propertyId: b.propertyId, tenantUserId: user.id });
+    const saved = await this.post({ ...given, kind, viewingId: null, bookingId, propertyId: b.propertyId, tenantUserId: user.id });
+    void this.living.settle(b.propertyId);
+    return saved;
   }
 
   /** What they've written, and what they can review now. */
@@ -58,8 +64,8 @@ export class ReviewsService {
     const stays = await Promise.all(bookings.filter((b) => paid.has(b.id)).map(async (b) => ({ kind: await this.dueFor(b), bookingId: b.id, viewingId: null as string | null })));
     const now = new Date();
     return {
-      written: written.map(({ id, kind, bookingId, viewingId, rating, accuracy, responsiveness, punctuality, repairs, body, reply, removedAt, createdAt }) => ({
-        id, kind, bookingId, viewingId, rating, accuracy, responsiveness, punctuality, repairs, body, reply, removed: !!removedAt, createdAt,
+      written: written.map(({ id, kind, bookingId, viewingId, rating, accuracy, responsiveness, punctuality, repairs, light, rain, water, safe, body, reply, removedAt, createdAt }) => ({
+        id, kind, bookingId, viewingId, rating, accuracy, responsiveness, punctuality, repairs, light, rain, water, safe, body, reply, removed: !!removedAt, createdAt,
       })),
       due: [
         ...visits.filter((v) => visitReviewDue(v.startsAt, now)).map((v) => ({ kind: 'visit' as const, bookingId: v.bookingId, viewingId: v.id })),

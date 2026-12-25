@@ -9,7 +9,7 @@ import { ListingVisitService } from './listing-visit.service';
 import { ListingFlowService } from '@/modules/properties/listing-flow.service';
 import { VisitNoticesService } from './visit-notices.service';
 import { at, GIVE_UP_MS, notConfirmed, NUDGE_DAYS, timeIn } from './visit-rules';
-import { waitsForVisit } from './site-visits.service';
+import { stillWanted } from './site-visits.service';
 
 const DAY = 86_400_000;
 
@@ -54,7 +54,7 @@ export class VisitSweepService {
   /** The home was withdrawn, deleted or went live another way. */
   private async gone() {
     const open = await this.visits.find({ where: { status: In([S.SUGGESTED, S.BOOKED]) }, relations: ['property'] });
-    for (const v of open) if (!waitsForVisit(v.property!) && (await this.end(v, 'home_gone'))) await this.notices.staffFreed(v, 'The home is no longer waiting for a check.');
+    for (const v of open) if (!stillWanted(v) && (await this.end(v, 'home_gone'))) await this.notices.staffFreed(v, 'The home is no longer waiting for a check.');
   }
 
   private async giveUp() {
