@@ -6,6 +6,7 @@ import {
 import { Session } from '@entities/auth/session.entity';
 import { Account } from '@entities/auth/account.entity';
 import { Jwks } from '@entities/auth/jwks.entity';
+import { LoginTry } from '@entities/auth/login-try.entity';
 import { Verification } from '@entities/auth/verification.entity';
 import { Landlord } from '@entities/landlord/landlord.entity';
 import { LandlordVerification } from '@entities/landlord/landlord-verification.entity';
@@ -32,6 +33,7 @@ import { AgentCode } from '@entities/agent/agent-code.entity';
       Session,
       Account,
       Jwks,
+      LoginTry,
       Verification,
       Landlord,
       LandlordVerification,

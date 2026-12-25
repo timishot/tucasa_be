@@ -2,7 +2,7 @@
 import { MailService } from '@/modules/mail/mail.service';
 import { TwilioService } from '@/modules/twilio/twilio.service';
 import { betterAuth } from 'better-auth';
-import { APIError } from 'better-auth/api';
+import { APIError, createAuthMiddleware, getIp, isAPIError } from 'better-auth/api';
 import {
   admin,
   emailOTP,
@@ -15,6 +15,7 @@ import {
 import { Pool } from 'pg';
 
 import { Role } from '@/common/enums/role.enum';
+import { LoginTries } from '@/lib/login-tries';
 import { ac, roles } from '@/lib/permissions';
 import {
   getAllowedOrigins,
@@ -48,6 +49,8 @@ const CODE_PATHS_OFF = [
   '/email-otp/request-email-change',
   '/email-otp/change-email',
 ];
+/** Nobody logs in with a phone number and password here, and it would go round the limit on wrong passwords. */
+const PHONE_PASSWORD_OFF = ['/sign-in/phone-number'];
 /** Minutes a code from us works for. */
 const CODE_MINUTES = 10;
 
@@ -68,19 +71,51 @@ export const createAuthConfig = (
     database: process.env.POSTGRESQL_DATABASE || 'tu_casa_dev',
   });
 
+  // Signs session cookies and encrypts the JWT plugin's keys. Without it
+  // better-auth falls back to a public default, so refuse to start.
+  const secret = process.env.BETTER_AUTH_SECRET;
+  if (!secret || secret.length < 32) {
+    throw new Error(
+      'BETTER_AUTH_SECRET must be set (at least 32 random characters)',
+    );
+  }
+
+  const loginTries = new LoginTries(pool, secret);
+  /** Whose password is being tried and from where, or null if this isn't a log-in. */
+  const loginFrom = (ctx: any): [string, string | null] | null => {
+    if (ctx.path !== '/sign-in/email') return null;
+    const { email, password } = ctx.body ?? {};
+    if (typeof email !== 'string' || typeof password !== 'string') return null;
+    const from = ctx.request ?? ctx.headers;
+    return [email, from ? getIp(from, ctx.context.options) : null];
+  };
+
   return betterAuth({
-    // Signs session cookies and encrypts the JWT plugin's keys. Without it
-    // better-auth falls back to a public default, so refuse to start.
-    secret: (() => {
-      const secret = process.env.BETTER_AUTH_SECRET;
-      if (!secret || secret.length < 32) {
-        throw new Error(
-          'BETTER_AUTH_SECRET must be set (at least 32 random characters)',
-        );
-      }
-      return secret;
-    })(),
-    disabledPaths: [...CODE_PATHS_OFF, ...ADMIN_PATHS_OFF],
+    secret,
+    disabledPaths: [...CODE_PATHS_OFF, ...PHONE_PASSWORD_OFF, ...ADMIN_PATHS_OFF],
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        const login = loginFrom(ctx);
+        if (!login) return;
+        const wait = await loginTries.start(...login);
+        if (wait)
+          throw new APIError(
+            'TOO_MANY_REQUESTS',
+            { code: 'TOO_MANY_WRONG_PASSWORDS', message: 'Too many wrong passwords. Try again later.' },
+            { 'X-Retry-After': String(wait) },
+          );
+      }),
+      after: createAuthMiddleware(async (ctx) => {
+        const login = loginFrom(ctx);
+        if (!login) return;
+        const answer = ctx.context.returned;
+        // 403 is a right password on an account that can't log in: suspended, or its email isn't checked yet.
+        if (!isAPIError(answer) || answer.statusCode === 403) return void (await loginTries.right(...login));
+        if (answer.body?.code !== 'INVALID_EMAIL_OR_PASSWORD') return void (await loginTries.unused(...login));
+        // The same for emails with no account, so this doesn't tell anyone who is on TuCasa.
+        throw new APIError('UNAUTHORIZED', { ...answer.body, ...(await loginTries.wrong(...login)) });
+      }),
+    },
     user: {
       modelName: 'user',
       additionalFields: {
@@ -200,6 +235,7 @@ export const createAuthConfig = (
       // Unverified accounts can't sign in (403 "Email not verified"), and
       // sign-up no longer signs the user in.
       requireEmailVerification: true,
+      onPasswordReset: ({ user }) => loginTries.forget(user.email),
       async sendResetPassword(data, request) {
         try {
           console.log('Sending password reset email to:', data.user.email);
