@@ -19,6 +19,8 @@ async function bootstrap() {
   app.enableCors({
     origin: corsOrigin,
     credentials: true,
+    // So the log-in page can count down the wait after too many tries.
+    exposedHeaders: ['X-Retry-After'],
   });
 
   // Global validation pipe
