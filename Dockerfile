@@ -1,5 +1,5 @@
 # Multi-stage build for NestJS application
-FROM node:20-alpine AS development
+FROM node:26-alpine AS development
 
 # Set working directory
 WORKDIR /usr/src/app
@@ -17,7 +17,7 @@ COPY . .
 RUN npm run build
 
 # Production stage
-FROM node:20-alpine AS production
+FROM node:26-alpine AS production
 
 # Install dumb-init for proper signal handling
 RUN apk add --no-cache dumb-init
