@@ -15,7 +15,8 @@ import {
 import { Pool } from 'pg';
 
 import { Role } from '@/common/enums/role.enum';
-import { LoginTries } from '@/lib/login-tries';
+import { LoginTries, TRIES_ANYWHERE } from '@/lib/login-tries';
+import { ownDetails, ownDetailsCookie, readOwnDetails, type OwnDetails } from '@/lib/own-details';
 import { ac, roles } from '@/lib/permissions';
 import {
   getAllowedOrigins,
@@ -49,8 +50,12 @@ const CODE_PATHS_OFF = [
   '/email-otp/request-email-change',
   '/email-otp/change-email',
 ];
-/** Nobody logs in with a phone number and password here, and it would go round the limit on wrong passwords. */
-const PHONE_PASSWORD_OFF = ['/sign-in/phone-number'];
+/**
+ * Nobody logs in with a phone number and password here, and it would go round the limit on wrong
+ * passwords. A forgotten password is reset by email only.
+ */
+const PHONE_PASSWORD_OFF = ['/sign-in/phone-number', '/phone-number/request-password-reset', '/phone-number/reset-password'];
+const PATHS_OFF = [...CODE_PATHS_OFF, ...PHONE_PASSWORD_OFF, ...ADMIN_PATHS_OFF];
 /** Minutes a code from us works for. */
 const CODE_MINUTES = 10;
 
@@ -90,11 +95,54 @@ export const createAuthConfig = (
     return [email, from ? getIp(from, ctx.context.options) : null];
   };
 
-  return betterAuth({
+  /** Each code allows 5 guesses; this also stops many sent at the same moment, or spread over many codes. */
+  const codeTries = new LoginTries(pool, secret, TRIES_ANYWHERE);
+  const codeFrom = (ctx: any): [string, string | null] | null => {
+    if (ctx.path !== '/email-otp/verify-email' || typeof ctx.body?.email !== 'string') return null;
+    const from = ctx.request ?? ctx.headers;
+    return [`code:${ctx.body.email}`, from ? getIp(from, ctx.context.options) : null];
+  };
+
+  let authContext: Promise<any>;
+
+  /**
+   * Someone just proved an email is theirs. Until then anyone could have made the account, so only
+   * the password typed in this same browser stays. Without one they can set a new one by email.
+   */
+  const keepOnlyTheirs = async (userId: string, theirs: OwnDetails | null) => {
+    const { internalAdapter, adapter } = await authContext;
+    await internalAdapter.deleteSessions(userId);
+    if (!theirs) {
+      await adapter.deleteMany({
+        model: 'account',
+        where: [{ field: 'userId', value: userId }, { field: 'providerId', value: 'credential' }],
+      });
+      return;
+    }
+    const accounts: { providerId: string }[] = await internalAdapter.findAccounts(userId);
+    if (accounts.some((a) => a.providerId === 'credential')) await internalAdapter.updatePassword(userId, theirs.password);
+    else await internalAdapter.linkAccount({ userId, providerId: 'credential', accountId: userId, password: theirs.password });
+    if (theirs.person) await internalAdapter.updateUser(userId, theirs.person);
+  };
+
+  const auth = betterAuth({
     secret,
-    disabledPaths: [...CODE_PATHS_OFF, ...PHONE_PASSWORD_OFF, ...ADMIN_PATHS_OFF],
+    disabledPaths: PATHS_OFF,
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        // Checked again here, by route, so a route that is off stays off.
+        if (ctx.request && (PATHS_OFF.includes(ctx.path) || !new URL(ctx.request.url).pathname.startsWith('/api/auth/')))
+          throw new APIError('NOT_FOUND');
+        const code = codeFrom(ctx);
+        if (code) {
+          const wait = await codeTries.start(...code);
+          if (wait)
+            throw new APIError(
+              'TOO_MANY_REQUESTS',
+              { code: 'TOO_MANY_ATTEMPTS', message: 'Too many wrong codes. Try again later.' },
+              { 'X-Retry-After': String(wait) },
+            );
+        }
         const login = loginFrom(ctx);
         if (!login) return;
         const wait = await loginTries.start(...login);
@@ -106,11 +154,28 @@ export const createAuthConfig = (
           );
       }),
       after: createAuthMiddleware(async (ctx) => {
+        const answer = ctx.context.returned;
+        const code = codeFrom(ctx);
+        if (code) {
+          if (isAPIError(answer)) return;
+          await codeTries.right(...code);
+          return void ctx.setHeader('set-cookie', ownDetailsCookie(''));
+        }
+        // The same answer for an email that already has an account, so this doesn't tell anyone who is on TuCasa.
+        if (ctx.path === '/sign-up/email') {
+          if (ctx.request && !isAPIError(answer)) ctx.setHeader('set-cookie', ownDetailsCookie(await ownDetails(ctx, true)));
+          return;
+        }
         const login = loginFrom(ctx);
         if (!login) return;
-        const answer = ctx.context.returned;
         // 403 is a right password on an account that can't log in: suspended, or its email isn't checked yet.
-        if (!isAPIError(answer) || answer.statusCode === 403) return void (await loginTries.right(...login));
+        if (!isAPIError(answer) || answer.statusCode === 403) {
+          await loginTries.right(...login);
+          // They go on to type the emailed code, perhaps in another browser than the one they signed up in.
+          if (isAPIError(answer) && answer.body?.code === 'EMAIL_NOT_VERIFIED')
+            ctx.setHeader('set-cookie', ownDetailsCookie(await ownDetails(ctx, false)));
+          return;
+        }
         if (answer.body?.code !== 'INVALID_EMAIL_OR_PASSWORD') return void (await loginTries.unused(...login));
         // The same for emails with no account, so this doesn't tell anyone who is on TuCasa.
         throw new APIError('UNAUTHORIZED', { ...answer.body, ...(await loginTries.wrong(...login)) });
@@ -177,6 +242,17 @@ export const createAuthConfig = (
     },
     trustedOrigins: getAllowedOrigins(),
     databaseHooks: {
+      account: {
+        create: {
+          // Google proves the email is theirs, just as the emailed code does.
+          before: async (account) => {
+            if (account.providerId === 'credential') return;
+            const { internalAdapter } = await authContext;
+            const user = await internalAdapter.findUserById(account.userId);
+            if (user && !user.emailVerified) await keepOnlyTheirs(user.id, null);
+          },
+        },
+      },
       user: {
         update: {
           before: async (changes, ctx) => {
@@ -257,6 +333,9 @@ export const createAuthConfig = (
       sendOnSignUp: false,
       // The right code signs them in, as sign-up used to.
       autoSignInAfterVerification: true,
+      beforeEmailVerification: async (user, request) => {
+        if (!user.emailVerified) await keepOnlyTheirs(user.id, await readOwnDetails(request?.headers, secret, user.email));
+      },
     },
     socialProviders: {
       google: {
@@ -330,4 +409,6 @@ export const createAuthConfig = (
       disabled: false,
     },
   });
+  authContext = auth.$context;
+  return auth;
 };

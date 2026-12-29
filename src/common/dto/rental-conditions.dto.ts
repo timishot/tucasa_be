@@ -18,6 +18,7 @@ import {
   DamageType,
 } from '@entities/property/rental-conditions.entity';
 import { Type } from 'class-transformer';
+import { IsNaira } from '@/common/validators/is-naira';
 import { CreateCustomFeeDto, CustomFeeResponseDto } from './custom-fee.dto';
 
 export class CreateRentalConditionsDto {
@@ -49,7 +50,7 @@ export class CreateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '50000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   miscellaneousFee?: string;
 
   // Damage Fee
@@ -65,7 +66,7 @@ export class CreateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '100000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   damageFee?: string;
 
   @ApiPropertyOptional({ example: true })
@@ -105,7 +106,7 @@ export class CreateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '5000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   electricityFee?: string;
 
   // Water
@@ -126,7 +127,7 @@ export class CreateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '3000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   waterFee?: string;
 
   // Waste Disposal
@@ -147,7 +148,7 @@ export class CreateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '2000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   wasteDisposalFee?: string;
 
   // Internet
@@ -168,7 +169,7 @@ export class CreateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '10000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   internetFee?: string;
 
   @ApiPropertyOptional({ type: [CreateCustomFeeDto] })
@@ -207,7 +208,7 @@ export class UpdateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '50000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   miscellaneousFee?: string;
 
   @ApiPropertyOptional({ example: true })
@@ -222,7 +223,7 @@ export class UpdateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '100000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   damageFee?: string;
 
   @ApiPropertyOptional({ example: true })
@@ -257,7 +258,7 @@ export class UpdateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '5000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   electricityFee?: string;
 
   @ApiPropertyOptional({ enum: FeeType })
@@ -277,7 +278,7 @@ export class UpdateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '3000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   waterFee?: string;
 
   @ApiPropertyOptional({ enum: FeeType })
@@ -297,7 +298,7 @@ export class UpdateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '2000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   wasteDisposalFee?: string;
 
   @ApiPropertyOptional({ enum: FeeType })
@@ -317,7 +318,7 @@ export class UpdateRentalConditionsDto {
 
   @ApiPropertyOptional({ example: '10000' })
   @IsOptional()
-  @IsString()
+  @IsNaira()
   internetFee?: string;
 
   @ApiPropertyOptional({ type: [CreateCustomFeeDto] })

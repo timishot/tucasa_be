@@ -31,6 +31,7 @@ export class LoginTries {
   constructor(
     private readonly pool: Pool,
     private readonly secret: string,
+    private readonly triesHere = TRIES_HERE,
   ) {}
 
   /** Seconds to wait, or 0 if this password may be checked. */
@@ -40,7 +41,7 @@ export class LoginTries {
       const { here, anywhere } = await this.read(q, who, place);
       const wait = Math.max(secondsLeft(here, now), secondsLeft(anywhere, now));
       if (wait) return wait;
-      await this.save(q, who, place, addTry(here, TRIES_HERE, now));
+      await this.save(q, who, place, addTry(here, this.triesHere, now));
       await this.save(q, who, ANYWHERE, addTry(anywhere, TRIES_ANYWHERE, now));
       return 0;
     });
@@ -56,7 +57,7 @@ export class LoginTries {
       [new Date(now.getTime() - COUNTED_FOR_MS - WAIT_MS)],
     );
     return {
-      triesLeft: Math.max(0, Math.min(TRIES_HERE - (here?.tries ?? 0), TRIES_ANYWHERE - (anywhere?.tries ?? 0))),
+      triesLeft: Math.max(0, Math.min(this.triesHere - (here?.tries ?? 0), TRIES_ANYWHERE - (anywhere?.tries ?? 0))),
       waitSeconds: Math.max(secondsLeft(here, now), secondsLeft(anywhere, now)),
     };
   }

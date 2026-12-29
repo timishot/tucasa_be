@@ -49,6 +49,7 @@ import { approvalCovers, newBookingReference, RENTED_TO_ANOTHER } from '@/module
 import { nextStay, startOfDay } from '@/modules/booking/tenancy';
 import { Renewal } from '@entities/renewal/renewal.entity';
 import { feesTotal, homeFees } from './home-fees';
+import { mustAddUp } from './must-add-up';
 import { isKeptCaution } from './landlord-share';
 import { RenewalNoticesService } from '@/modules/renewals/renewal-notices.service';
 
@@ -319,6 +320,7 @@ export class PaymentsService {
           : []),
       ],
     });
+    mustAddUp(totalKobo, payment.allocations.map((a) => Number(a.amountKobo)));
     await this.paymentRepo.save(payment);
 
     // ── 7. Call Paystack ───────────────────────────────────────
@@ -744,19 +746,22 @@ export class PaymentsService {
     const agreed = await this.agreements.toPayFor(booking.id);
     const property = booking.property;
     const rentKobo = agreed?.rentKobo ?? Math.round((Number(property?.price) || 0) * 100);
-    if (!rentKobo) throw new BadRequestException('Property price is not set');
+    if (!(rentKobo > 0)) throw new BadRequestException('Property price is not set');
     const { fees, cautionKobo } =
       agreed ?? homeFees(await this.rentalConditionsRepo.findOne({ where: { propertyId: property.id }, relations: ['customFees'] }));
     const additionalFeesKobo = feesTotal(fees);
     const rate = booking.serviceFeePct != null ? booking.serviceFeePct / 100 : await this.pricing.serviceFeeRate(booking.propertyId);
     const commissionKobo = Math.round(rentKobo * rate);
+    const total = rentKobo + commissionKobo + additionalFeesKobo + cautionKobo;
+    // Agreements keep the fees they were made with, so an old one is checked here too.
+    mustAddUp(total, [rentKobo, commissionKobo, cautionKobo, ...fees.map((f) => f.kobo)]);
 
     return {
       rentKobo,
       commissionKobo,
       additionalFeesKobo,
       cautionKobo,
-      total: rentKobo + commissionKobo + additionalFeesKobo + cautionKobo,
+      total,
     };
   }
 

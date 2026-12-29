@@ -1,5 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { corsOrigin } from '@/config/origins.config';
+import { originCheck } from '@/common/middleware/origin-check';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
@@ -22,6 +23,8 @@ async function bootstrap() {
     // So the log-in page can count down the wait after too many tries.
     exposedHeaders: ['X-Retry-After'],
   });
+
+  app.use(originCheck);
 
   // Global validation pipe
   app.useGlobalPipes(

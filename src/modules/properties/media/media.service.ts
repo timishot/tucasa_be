@@ -311,9 +311,7 @@ export class MediaService {
    * Validate video URL
    */
   private validateVideoUrl(url: string): string {
-    const urlRegex =
-      /^(https?:\/\/)?([\da-z\.-]+)\.([a-z\.]{2,6})([\/\w \.-]*)*\/?$/;
-    if (!urlRegex.test(url)) {
+    if (!/^https?:\/\//i.test(url) || !this.isValidUrl(url)) {
       throw new BadRequestException('Invalid video URL format');
     }
     return url;

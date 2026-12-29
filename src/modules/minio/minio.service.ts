@@ -9,8 +9,19 @@ import {
   DeleteObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+
+/**
+ * What the website uploads. Anyone can open these files at our own address, so nothing a browser
+ * would run as a page (HTML, SVG, XML) may be added.
+ */
+export const UPLOAD_TYPES = [
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif',
+  'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime',
+  'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+];
 
 /** Marks a stored address as a key in the private store rather than a web address. */
 export const PRIVATE_FILE = 'private:';
@@ -160,6 +171,7 @@ export class MinioService implements OnModuleInit {
   }
 
   async getPresignedUploadUrl(contentType: string) {
+    if (!UPLOAD_TYPES.includes(contentType)) throw new BadRequestException("We can't take this type of file");
     const filename = crypto.randomUUID();
     const command = new PutObjectCommand({
       Bucket: this.bucketName,
@@ -169,6 +181,8 @@ export class MinioService implements OnModuleInit {
 
     const url = await getSignedUrl(this.s3Client, command, {
       expiresIn: this.configService.get<number>('MINIO_EXPIRATION_TIME'),
+      // Signed, so the link only takes the type it was asked for.
+      signableHeaders: new Set(['content-type']),
     });
     const fileUrl = `${this.configService.get<string>('MINIO_ENDPOINT')}/${this.bucketName}/${filename}`;
 
