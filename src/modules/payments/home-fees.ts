@@ -27,7 +27,7 @@ export function homeFees(rc?: RentalConditions | null): { fees: HomeFee[]; cauti
   add(separate(rc.waterType), 'Water', rc.waterFee, rc.waterFrequency, rc.waterCalculation);
   add(separate(rc.wasteDisposalType), 'Waste disposal', rc.wasteDisposalFee, rc.wasteDisposalFrequency, rc.wasteDisposalCalculation);
   add(separate(rc.internetType), 'Internet', rc.internetFee, rc.internetFrequency, rc.internetCalculation);
-  return { fees, cautionKobo: rc.hasDamageFee && rc.damageType === 'refundable' ? kobo(rc.damageFee) : 0 };
+  return { fees, cautionKobo: rc.hasDamageFee && rc.damageType === 'refundable' ? Math.max(0, kobo(rc.damageFee)) : 0 };
 }
 
 export const feesTotal = (fees: HomeFee[]) => fees.reduce((t, f) => t + f.kobo, 0);

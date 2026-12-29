@@ -144,6 +144,7 @@ export class CreatePropertyDto {
   @ApiPropertyOptional({ example: 1500000 })
   @IsOptional()
   @IsNumber()
+  @Min(0, { message: "The rent can't be less than 0" })
   price?: number;
 
   @ApiPropertyOptional({ example: 'NGN' })
@@ -234,6 +235,7 @@ export class UpdatePropertyDto {
   @ApiPropertyOptional({ example: 1500000 })
   @IsOptional()
   @IsNumber()
+  @Min(0, { message: "The rent can't be less than 0" })
   price?: number;
 
   @ApiPropertyOptional({ example: 'NGN' })

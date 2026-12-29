@@ -17,7 +17,7 @@ export const APPROVALS: Record<ApprovalKind, { label: string; what: string; rais
   fee: { label: 'Fee change', what: 'Change to the service fee', raisedBy: 'Super admin', by: 'super' },
   own_rate: { label: 'Own rate', what: "A home's own service fee", raisedBy: 'City lead', by: 'head' },
   removal: { label: 'Removal', what: 'Removing a home for good', raisedBy: 'Ops', by: 'head' },
-  access: { label: 'Staff access', what: 'Giving Super admin or Finance access', raisedBy: 'Super admin', by: 'super' },
+  access: { label: 'Staff access', what: 'Giving Super admin, Finance or Head of ops access', raisedBy: 'Super admin', by: 'super' },
   settlement: { label: 'Settlement account', what: "Change to TuCasa's settlement account", raisedBy: 'Super admin', by: 'super' },
 };
 

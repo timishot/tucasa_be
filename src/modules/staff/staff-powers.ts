@@ -54,5 +54,10 @@ export function roleName(s: Seat): string {
   return { super_admin: 'Super admin', finance: 'Finance', support: 'Support', read_only: 'Read-only' }[s.role];
 }
 
-/** People who can move money or change staff sign in with a code too. */
-export const needsTwoStep = (m: StaffMember): boolean => m.needsTwoStep && !m.user?.twoFactorEnabled;
+/** Roles that move money, approve refunds or change staff. A second Super admin agrees first, and they log in with a code too. */
+export const highRole = (s: Pick<Seat, 'role' | 'headOfOps'>): 'super_admin' | 'finance' | 'head_of_ops' | null =>
+  s.role === 'super_admin' || s.role === 'finance' ? s.role : s.role === 'ops' && s.headOfOps ? 'head_of_ops' : null;
+
+/** Everyone with such a role, however long they've had it. On a developer's computer, only those marked when they got it: codes may not be sent there. */
+export const needsTwoStep = (m: StaffMember): boolean =>
+  (m.needsTwoStep || (process.env.NODE_ENV !== 'development' && !!highRole(m))) && !m.user?.twoFactorEnabled;

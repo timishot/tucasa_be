@@ -22,6 +22,8 @@ const ZONE = `ARRAY_REMOVE(ARRAY[p."zoneId"], NULL) AS zones`;
 
 const FIND: Partial<Record<StaffItem, string>> = {
   home: `SELECT ${HOME}, ${ZONE} FROM "property" p WHERE p."id" = $1`,
+  home_costs: `SELECT ${HOME}, ${ZONE} FROM "rental_conditions" c JOIN "property" p ON p."id" = c."propertyId" WHERE c."id" = $1`,
+  home_fee: `SELECT ${HOME}, ${ZONE} FROM "custom_fee" f JOIN "rental_conditions" c ON c."id" = f."rentalConditionId" JOIN "property" p ON p."id" = c."propertyId" WHERE f."id" = $1`,
   booking: `SELECT b."bookingReference" AS name, ${ZONE} FROM "bookings" b JOIN "property" p ON p."id" = b."propertyId" WHERE b."id" = $1`,
   payment: `SELECT y."reference" AS name, ${ZONE} FROM "payments" y JOIN "bookings" b ON b."id" = y."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE y."id" = $1`,
   refund: `SELECT r."reference" AS name, ${ZONE} FROM "refunds" r JOIN "bookings" b ON b."id" = r."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE r."id" = $1`,
@@ -49,6 +51,10 @@ const FIND: Partial<Record<StaffItem, string>> = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Ids are taken only in their usual form, so everything that checks one reads it the same way. */
+export const looksUpById = (item: StaffItem) => !!FIND[item] && item !== 'area';
+export const isId = (id: unknown): id is string => typeof id === 'string' && UUID.test(id);
+
 /** What a thing is called and which zones it's in, for the activity log and zone checks. */
 @Injectable()
 export class StaffItemsService {
@@ -56,7 +62,7 @@ export class StaffItemsService {
 
   async find(item: StaffItem, id: string | null | undefined): Promise<KnownItem | null> {
     const sql = FIND[item];
-    if (!sql || !id || (item !== 'area' && !UUID.test(id))) return null;
+    if (!sql || !id || (looksUpById(item) && !isId(id))) return null;
     const [row] = await this.ds.query(sql, [id]);
     if (!row) return null;
     return { name: row.name ?? homeName(row), zoneIds: row.zones ?? [] };

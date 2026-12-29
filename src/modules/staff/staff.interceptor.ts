@@ -1,9 +1,9 @@
-import { CallHandler, ExecutionContext, ForbiddenException, Injectable, NestInterceptor } from '@nestjs/common';
+import { BadRequestException, CallHandler, ExecutionContext, ForbiddenException, Injectable, NestInterceptor, NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Observable, tap } from 'rxjs';
 import { Role } from '@/common/enums/role.enum';
 import { STAFF_CAN, type StaffRule } from './staff-can';
-import { StaffItemsService } from './staff-items.service';
+import { isId, looksUpById, StaffItemsService } from './staff-items.service';
 import { pagesOf } from './staff-pages';
 import { needsTwoStep, powersOf, roleName, zonesSeen } from './staff-powers';
 import { StaffService } from './staff.service';
@@ -46,9 +46,13 @@ export class StaffInterceptor implements NestInterceptor {
     if (rule.page && ![rule.page].flat().some((p) => pagesOf(me).includes(p))) throw new ForbiddenException({ code: 'NOT_YOUR_PAGE', message: `Your role, ${roleName(me)}, can't see this` });
 
     const id = rule.item ? (req.params?.[rule.param ?? 'id'] ?? req.body?.[rule.param ?? 'id'] ?? null) : null;
+    const named = rule.item && looksUpById(rule.item) && id !== null;
+    if (named && !isId(id)) throw new BadRequestException('That link is not right');
     // Looked up first: some actions remove the thing itself.
     const item = rule.item ? await this.items.find(rule.item, id) : null;
     const seen = zonesSeen(me);
+    // Its zone isn't known, so it can't be let through for staff who only have some zones.
+    if (seen && named && !item) throw new NotFoundException('Nothing here with this link');
     if (seen && item?.zoneIds.length && !item.zoneIds.some((z) => seen.includes(z))) throw await this.staff.notYourZone(me, item.zoneIds[0], item.name);
 
     return next.handle().pipe(
