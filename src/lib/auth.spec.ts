@@ -354,6 +354,24 @@ describe('two-step login', () => {
     expect(await use()).toEqual([401, false]);
   });
 
+  it('gives new backup codes for the right password, and the old ones stop', async () => {
+    const { ada, browser, codes } = await member();
+    const { backupCodes: old } = await (await ada.post('/two-factor/enable', { password: 'adas-password' })).json();
+    await ada.post('/two-factor/send-otp', {});
+    await mailSent();
+    await ada.post('/two-factor/verify-otp', { code: codes.at(-1) });
+    expect((await ada.post('/two-factor/generate-backup-codes', { password: 'not-hers' })).status).toBe(400);
+    const { backupCodes: fresh } = await (await ada.post('/two-factor/generate-backup-codes', { password: 'adas-password' })).json();
+    expect(fresh).toHaveLength(10);
+    const use = async (code: string) => {
+      const phone = browser();
+      await phone.logIn('adas-password');
+      return (await phone.post('/two-factor/verify-backup-code', { code, trustDevice: true })).status;
+    };
+    expect(await use(old[1])).toBe(401);
+    expect(await use(fresh[1])).toBe(200);
+  });
+
   it.each(['/two-factor/verify-totp', '/two-factor/verify-otp', '/two-factor/verify-backup-code'])('%s: 5 tries, however they are sent', async (path) => {
     const { browser } = await withTwoStep();
     const other = browser();
