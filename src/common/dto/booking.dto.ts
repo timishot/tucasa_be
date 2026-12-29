@@ -356,7 +356,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ASK_AGAIN_WHY, type AskAgainWhy, type AskedDocument, BookingStatus } from '@entities/booking/booking.entity';
 
-/** A file the tenant has uploaded for one of the documents a home asks for. */
+/** A file the tenant has uploaded (POST /uploads/document) for one of the documents a home asks for. */
 export class SentFileDto {
   @ApiProperty()
   @IsString()
@@ -463,7 +463,7 @@ export class DocumentDto {
   @ApiProperty() id: string;
   @ApiProperty() name: string;
   @ApiProperty() type: string;
-  @ApiProperty() url: string;
+  @ApiPropertyOptional({ description: "Only in the tenant's own answers, to send it with another request" }) url?: string;
   @ApiProperty() uploadedAt: Date;
 }
 

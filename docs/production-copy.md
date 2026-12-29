@@ -41,6 +41,13 @@ Asks for a name, email and password. It refuses once there is a super admin, who
 
     docker exec -it tucasa_prod-prod-api-1 node scripts/create-super-admin.mjs
 
+## Documents sent before they were private
+
+Moves them to the private store and deletes the old copies. The first line only counts them; the second does it. Back up first.
+
+    docker exec tucasa_prod-prod-api-1 node scripts/move-documents.mjs
+    docker exec tucasa_prod-prod-api-1 node scripts/move-documents.mjs --move
+
 ## Stop it, start it, read its log
 
     docker compose -f compose.prod.yaml --env-file .env.prod stop

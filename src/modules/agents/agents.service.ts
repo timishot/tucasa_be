@@ -57,6 +57,7 @@ import {
   UpdateAgentDto,
   UpdateAssignmentDto,
 } from '@/common/dto/agent.dto';
+import { DocumentsService } from '@/modules/minio/documents.service';
 import { MailService } from '@/modules/mail/mail.service';
 import { longDay } from '@/modules/agreements/agreement-text';
 import { theHome } from '@/modules/notifications/notification-words';
@@ -111,6 +112,7 @@ export class AgentsService {
     private readonly dataSource: DataSource,
     private readonly mail: MailService,
     private readonly paystack: PaystackService,
+    private readonly documents: DocumentsService,
   ) {}
 
   // ─── Views ─────────────────────────────────────────────────
@@ -839,6 +841,8 @@ export class AgentsService {
       return this.getMyAgentProfile(user.id);
     }
 
+    if (dto.idDocumentUrl && !(await this.documents.theirs(dto.idDocumentUrl, user.id)))
+      throw new BadRequestException({ code: 'DOCUMENT_GONE', message: "Your ID didn't upload properly. Choose it again." });
     const tucasa = dto.kind === AgentKind.TUCASA;
     await this.dataSource.transaction(async (em) => {
       let code: AgentCode | null = null;

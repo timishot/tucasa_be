@@ -37,7 +37,7 @@ RUN npm ci --only=production && npm cache clean --force
 
 # Copy built application from development stage
 COPY --from=development /usr/src/app/dist ./dist
-COPY scripts/create-super-admin.mjs ./scripts/
+COPY scripts/create-super-admin.mjs scripts/move-documents.mjs ./scripts/
 
 # It only reads these files, so they stay owned by root and it can't change its own code.
 USER nestjs

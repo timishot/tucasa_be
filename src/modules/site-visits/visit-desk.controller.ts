@@ -1,4 +1,4 @@
-import { AnyStaff } from '@/modules/staff/staff-can';
+import { AnyStaff, Sees } from '@/modules/staff/staff-can';
 import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, UploadedFiles, UseInterceptors } from '@nestjs/common';
 import { FileFieldsInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -42,6 +42,7 @@ export class VisitDeskController {
   }
 
   @Get('visits')
+  @Sees('visits')
   @ApiOperation({ summary: 'Every visit in my zones between two days' })
   between(@CurrentUser() user: Users, @Query('from') from: string, @Query('to') to: string) {
     if (!DAY.test(from ?? '') || !DAY.test(to ?? '')) throw new BadRequestException('Pick a first and a last day');
@@ -219,6 +220,7 @@ export class VisitDeskController {
   // ─── Deciding on a home ──────────────────────────────────
 
   @Get('homes')
+  @Sees('properties')
   @ApiOperation({ summary: 'Homes waiting for TuCasa in my zones' })
   waiting(@CurrentUser() user: Users) {
     return this.review.waiting(user);
@@ -237,6 +239,7 @@ export class VisitDeskController {
   }
 
   @Get('homes/:id')
+  @Sees('properties')
   home(@CurrentUser() user: Users, @Param('id', ParseUUIDPipe) id: string) {
     return this.review.one(user, id);
   }

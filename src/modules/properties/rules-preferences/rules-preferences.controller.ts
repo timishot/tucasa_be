@@ -1,6 +1,10 @@
 // modules/properties/rules-preferences/rules-preferences.controller.ts
 import { StaffCan } from '@/modules/staff/staff-can';
+import { SeesHomeGuard } from '@/common/guards/sees-home.guard';
+import { HomePartAnswers } from '@/common/interceptors/home-answers.interceptor';
 import {
+  UseGuards,
+  UseInterceptors,
   Body,
   Controller,
   Get,
@@ -24,6 +28,7 @@ import { RulesPreferencesService } from './rules-preferences.service';
 
 @ApiTags('Rules Preferences')
 @StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
+@UseInterceptors(HomePartAnswers)
 @Controller('properties/:propertyId/rules-preferences')
 export class RulesPreferencesController {
   constructor(
@@ -52,6 +57,7 @@ export class RulesPreferencesController {
   }
 
   @Get()
+  @UseGuards(SeesHomeGuard)
   @ApiOperation({ summary: 'Get rules preferences by property ID' })
   @ApiResponse({
     status: 200,

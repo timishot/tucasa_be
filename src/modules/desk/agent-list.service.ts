@@ -57,16 +57,19 @@ export class AgentListService {
     return { items: items.map(this.tidy), total, page, limit: PAGE, active: t.active, homes: t.homes, slow: t.slow, paidThisYearKobo: Number(t.paid) };
   }
 
-  async one(id: string) {
+  /** Staff with some zones see an agent who works there, or nowhere yet, and only the landlords and homes there. */
+  async one(me: StaffMember, id: string) {
+    const zones = await this.zones.seen(me);
     const [g] = await this.ds.query(
       `SELECT ${ROW}, g."status"::text AS "status", g."bio", g."experience", g."rejectionReason", COALESCE(g."phoneNumber", u."phoneNumber") AS "phone", ${checksAs()} AS "checks", g."payoutBankName" AS "bankName", RIGHT(g."payoutAccountNumber", 4) AS "last4"
          FROM "agent_profile" g JOIN "user" u ON u."id" = g."userId" WHERE g."id" = $1`,
       [id],
     );
     if (!g) throw new NotFoundException('No agent with this link');
+    if (zones && g.zoneIds.length && !g.zoneIds.some((z: string) => zones.includes(z))) throw await this.staff.notYourZone(me, g.zoneIds[0], g.name);
     const [landlords, homes, logs] = await Promise.all([
       this.ds.query(
-        `SELECT s."id" AS "assignmentId", s."landlordId" AS "id", ${NAME} AS "name", s."createdAt" AS "since", s."status"::text AS "status", s."endedAt",
+        `SELECT s."id" AS "assignmentId", s."landlordId" AS "id", ${NAME} AS "name", s."createdAt" AS "since", s."status"::text AS "status", s."endedAt", ${LANDLORD_ZONES} AS "zones",
                 (SELECT COUNT(*)::int FROM "property" p WHERE p."landlordId" = s."landlordId" AND p."removedAt" IS NULL AND p."status"::text <> 'draft' AND (s."propertyIds" IS NULL OR p."id" = ANY(s."propertyIds"))) AS "homes",
                 (SELECT COUNT(DISTINCT a."bookingId")::int FROM "payment_allocations" a WHERE a."agentAssignmentId" = s."id" AND a."status"::text <> 'REFUNDED') AS "bookings",
                 (SELECT COALESCE(SUM(a."amountKobo"), 0) FROM "payment_allocations" a WHERE a."agentAssignmentId" = s."id" AND a."status"::text <> 'REFUNDED') AS "earnedKobo"
@@ -76,10 +79,11 @@ export class AgentListService {
       this.ds.query(`SELECT ${homeAs()} AS "home", p."price", p."period", ${NAME} AS "landlord" FROM ${HOMES.replace(/^"property" p JOIN/, `"property" p JOIN "landlord" l ON l."id" = p."landlordId" JOIN "user" u ON u."id" = l."userId" JOIN`).replace(`g."id"`, '$1')} ORDER BY p."createdAt" DESC`, [id]),
       Promise.all([this.staff.history('agent', id), this.staff.history('user', g.userId)]),
     ]);
+    const here = (ids: (string | null)[]) => !zones || !ids.some(Boolean) || ids.some((z) => z && zones.includes(z));
     return {
       ...this.tidy(g),
-      landlordsList: landlords.map((l: any) => ({ ...l, earnedKobo: Number(l.earnedKobo) })),
-      homesList: homes.map((h: any) => ({ ...h.home, price: Number(h.price), period: h.period, landlord: h.landlord })),
+      landlordsList: landlords.filter((l: any) => here(l.zones)).map(({ zones: _zones, ...l }: any) => ({ ...l, earnedKobo: Number(l.earnedKobo) })),
+      homesList: homes.filter((h: any) => here([h.home.zoneId])).map((h: any) => ({ ...h.home, price: Number(h.price), period: h.period, landlord: h.landlord })),
       history: logs.flat().sort((a, b) => +new Date(b.at) - +new Date(a.at)).slice(0, 30),
     };
   }

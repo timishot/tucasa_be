@@ -1,6 +1,10 @@
 // modules/properties/amenities/amenities.controller.ts
 import { StaffCan } from '@/modules/staff/staff-can';
+import { SeesHomeGuard } from '@/common/guards/sees-home.guard';
+import { HomePartAnswers } from '@/common/interceptors/home-answers.interceptor';
 import {
+  UseGuards,
+  UseInterceptors,
   Body,
   Controller,
   Get,
@@ -24,6 +28,7 @@ import {
 
 @ApiTags('Amenities')
 @StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
+@UseInterceptors(HomePartAnswers)
 @Controller('properties/:propertyId/amenities')
 export class AmenitiesController {
   constructor(private readonly amenitiesService: AmenitiesService) {}
@@ -50,6 +55,7 @@ export class AmenitiesController {
   }
 
   @Get()
+  @UseGuards(SeesHomeGuard)
   @ApiOperation({ summary: 'Get amenities by property ID' })
   @ApiResponse({
     status: 200,

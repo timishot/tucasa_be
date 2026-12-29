@@ -1,6 +1,10 @@
 // modules/properties/rental-conditions/rental-conditions.controller.ts
 import { StaffCan } from '@/modules/staff/staff-can';
+import { SeesHomeGuard } from '@/common/guards/sees-home.guard';
+import { HomePartAnswers } from '@/common/interceptors/home-answers.interceptor';
 import {
+  UseGuards,
+  UseInterceptors,
   Body,
   Controller,
   Get,
@@ -24,6 +28,7 @@ import {
 
 @ApiTags('Rental Conditions')
 @StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
+@UseInterceptors(HomePartAnswers)
 @Controller('properties/:propertyId/rental-conditions')
 export class RentalConditionsController {
   constructor(
@@ -52,6 +57,7 @@ export class RentalConditionsController {
   }
 
   @Get()
+  @UseGuards(SeesHomeGuard)
   @ApiOperation({ summary: 'Get rental conditions by property ID' })
   @ApiResponse({
     status: 200,

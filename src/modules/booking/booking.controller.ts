@@ -397,6 +397,7 @@ import {
   Param,
   ParseUUIDPipe,
   Query,
+  Header,
   HttpCode,
   HttpStatus,
   ForbiddenException,
@@ -425,7 +426,7 @@ import { BookingsService } from '@/modules/booking/booking.service';
 import { RequestDocumentsService } from '@/modules/booking/request-documents.service';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { BookingStatus } from '@entities/booking/booking.entity';
-import { RENTED_TO_ANOTHER } from './booking-rules';
+import { documentFor, RENTED_TO_ANOTHER, seesDocuments } from './booking-rules';
 import { UndoApprovalDto } from '@/common/dto/viewing.dto';
 import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
@@ -462,13 +463,13 @@ export class BookingsController {
     @Body() dto: CreateBookingDto,
     @CurrentUser() user: Users,
   ): Promise<BookingResponseDto> {
-    const documents = await Promise.all((dto.documents ?? []).map((d) => this.documents.received(d)));
+    const documents = await Promise.all((dto.documents ?? []).map((d) => this.documents.received(user.id, d)));
     const booking = await this.bookingsService.create(user.id, { ...dto, documents });
     if (await this.agentsService.agentLookingAfter(booking.propertyId)) {
       void this.agentsService.notifyNewBooking(booking.id);
-      return this.mapToResponseDto(booking);
+      return this.mapToResponseDto(booking, user);
     }
-    return this.mapToResponseDto(await this.bookingsService.acceptByItself(booking));
+    return this.mapToResponseDto(await this.bookingsService.acceptByItself(booking), user);
   }
 
   /** Says beside each tenant whether TuCasa has checked their ID. */
@@ -480,14 +481,12 @@ export class BookingsController {
 
   /** The tenant sees which agent handles their booking; everyone else, the agent's share of the rent. */
   private async withAgent(booking: any, user: Users): Promise<BookingResponseDto> {
-    const dto = this.mapToResponseDto(booking);
+    const dto = this.mapToResponseDto(booking, user);
     if (booking.userId === user.id) {
       dto.agent = await this.agentsService.contactForBooking(booking);
     } else {
       dto.agentShare = await this.agentsService.shareForBooking(booking);
       await this.withIdChecks([dto]);
-      // What a tenant sent is hidden again once the request has closed.
-      if (user.role !== ROLE.ADMIN && [BookingStatus.REJECTED, BookingStatus.CANCELLED].includes(booking.status)) dto.documents = [];
       if (dto.paidByAnother) dto.paidBy = await this.bookingsService.whoPaidFor(booking.propertyId);
     }
     return dto;
@@ -502,6 +501,7 @@ export class BookingsController {
     @Query('limit') limit: number = 50,
     @Query('status') status?: string,
     @Query('userId') userId?: string,
+    @CurrentUser() user?: Users,
   ): Promise<any> {
     const result = await this.bookingsService.findAll(
       page,
@@ -512,7 +512,7 @@ export class BookingsController {
 
     return {
       ...result,
-      data: await this.withIdChecks(result.data.map((booking) => this.mapToResponseDto(booking))),
+      data: await this.withIdChecks(result.data.map((booking) => this.mapToResponseDto(booking, user))),
     };
   }
 
@@ -541,7 +541,7 @@ export class BookingsController {
       );
       return {
         hasActiveBooking: true,
-        booking: booking ? this.mapToResponseDto(booking) : undefined,
+        booking: booking ? this.mapToResponseDto(booking, user) : undefined,
       };
     }
 
@@ -588,6 +588,7 @@ export class BookingsController {
     @Query('page') page: number = 1,
     @Query('limit') limit: number = 50,
     @Query('status') status?: string,
+    @CurrentUser() user?: Users,
   ): Promise<any> {
     const result = await this.bookingsService.findPropertyBookings(
       propertyId,
@@ -598,7 +599,7 @@ export class BookingsController {
 
     return {
       ...result,
-      data: await this.withIdChecks(result.data.map((booking) => this.mapToResponseDto(booking))),
+      data: await this.withIdChecks(result.data.map((booking) => this.mapToResponseDto(booking, user))),
     };
   }
 
@@ -767,7 +768,18 @@ export class BookingsController {
     if (user.role === Role.AGENT) {
       void this.agentsService.notifyAgentAnswered(id, user, dto.status);
     }
-    return this.mapToResponseDto(updatedBooking);
+    return this.mapToResponseDto(updatedBooking, user);
+  }
+
+  @Get(':id/documents/:documentId/link')
+  @Roles([ROLE.TENANT, ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'A link to one document that stops working after five minutes' })
+  async documentLink(@Param('id', ParseUUIDPipe) id: string, @Param('documentId') documentId: string, @CurrentUser() user: Users) {
+    const booking = await this.bookingsService.findById(id);
+    await this.assertCanViewBooking(booking, user);
+    if (!seesDocuments(booking, user)) throw new NotFoundException('Document not found');
+    return { url: await this.documents.link(booking, documentId) };
   }
 
   @Post(':id/documents/:documentId/ask-again')
@@ -811,7 +823,7 @@ export class BookingsController {
     const updated = await this.bookingsService.undoApproval(booking, user.id, dto.reason, dto.note);
     await this.viewingsService.cancelForBooking(booking.id, 'landlord');
     void this.agentsService.notifyApprovalUndone(booking.id, dto.reason, dto.note);
-    return this.mapToResponseDto(updated);
+    return this.mapToResponseDto(updated, user);
   }
 
   @Put(':id/cancel')
@@ -833,14 +845,14 @@ export class BookingsController {
       reason,
     );
     await this.viewingsService.cancelForBooking(id, 'tenant');
-    return this.mapToResponseDto(booking);
+    return this.mapToResponseDto(booking, user);
   }
 
   /**
    * Map Booking entity to BookingResponseDto with property, user,
    * and computed payment information.
    */
-  private mapToResponseDto(booking: any): BookingResponseDto {
+  private mapToResponseDto(booking: any, viewer?: Pick<Users, 'id' | 'role'>): BookingResponseDto {
     const response: BookingResponseDto = {
       id: booking.id,
       bookingReference: booking.bookingReference,
@@ -850,7 +862,7 @@ export class BookingsController {
       numberOfPeople: booking.numberOfPeople,
       status: booking.status,
       specialRequests: booking.specialRequests,
-      documents: booking.documents,
+      documents: seesDocuments(booking, viewer) ? booking.documents?.map((d) => documentFor(booking, d, viewer)) : [],
       documentsAsked: booking.documentsAsked ?? [],
       confirmedAt: booking.confirmedAt,
       confirmedBy: booking.confirmedBy,

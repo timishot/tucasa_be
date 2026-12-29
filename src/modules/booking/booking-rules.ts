@@ -3,6 +3,7 @@
  * How a request to rent moves from one state to the next, as plain functions
  * so they can be tested without a database.
  */
+import { Role } from '@/common/enums/role.enum';
 import { BookingStatus } from '@entities/booking/booking.entity';
 
 /** After a yes the tenant has this long to view and pay; first to pay wins. */
@@ -58,6 +59,20 @@ export function approvalCovers(
   if (booking.status === BookingStatus.EXPIRED)
     return !booking.completedAt && !!until && paidAt <= until;
   return false;
+}
+
+/** What a tenant sent with a request is theirs and staff's. Whoever answers it sees it only until the request closes. */
+export function seesDocuments(booking: { userId: string; status: BookingStatus; completedAt?: Date | null }, viewer?: { id: string; role?: string | null }): boolean {
+  if (viewer && (viewer.role === Role.ADMIN || viewer.id === booking.userId)) return true;
+  const unpaid = booking.status === BookingStatus.EXPIRED && !booking.completedAt;
+  return !unpaid && booking.status !== BookingStatus.REJECTED && booking.status !== BookingStatus.CANCELLED;
+}
+
+/** A document in an answer. Only the tenant gets what to send it again with; everyone opens it with a short-lived link. */
+export function documentFor<D extends { url: string }>(booking: { userId: string }, doc: D, viewer?: { id: string }): Omit<D, 'url'> & { url?: string } {
+  if (viewer?.id === booking.userId) return doc;
+  const { url: _url, ...rest } = doc;
+  return rest;
 }
 
 /** Saved on every other request when someone pays for the home. */

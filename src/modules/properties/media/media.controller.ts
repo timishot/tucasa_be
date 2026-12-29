@@ -1,6 +1,10 @@
 // modules/properties/media/media.controller.ts
 import { StaffCan } from '@/modules/staff/staff-can';
+import { SeesHomeGuard } from '@/common/guards/sees-home.guard';
+import { HomePartAnswers } from '@/common/interceptors/home-answers.interceptor';
 import {
+  UseGuards,
+  UseInterceptors,
   Body,
   Controller,
   Get,
@@ -28,6 +32,7 @@ import {
 
 @ApiTags('Media')
 @StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
+@UseInterceptors(HomePartAnswers)
 @Controller('properties/:propertyId/media')
 export class MediaController {
   constructor(private readonly mediaService: MediaService) {}
@@ -54,6 +59,7 @@ export class MediaController {
   }
 
   @Get()
+  @UseGuards(SeesHomeGuard)
   @ApiOperation({ summary: 'Get media by property ID' })
   @ApiResponse({
     status: 200,

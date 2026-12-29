@@ -173,7 +173,7 @@ export class ApplyAgentDto {
   @IsOptional() @IsIn(['experienced', 'some', 'new'])
   experience?: 'experienced' | 'some' | 'new';
 
-  @ApiPropertyOptional({ description: 'Uploaded government ID, for the review' })
+  @ApiPropertyOptional({ description: 'Government ID, from POST /uploads/document' })
   @IsOptional() @IsString() @MaxLength(1000)
   idDocumentUrl?: string;
 

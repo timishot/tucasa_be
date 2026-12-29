@@ -96,7 +96,11 @@
 
 // modules/properties/area/area.controller.ts
 import { StaffCan } from '@/modules/staff/staff-can';
+import { SeesHomeGuard } from '@/common/guards/sees-home.guard';
+import { HomePartAnswers } from '@/common/interceptors/home-answers.interceptor';
 import {
+  UseGuards,
+  UseInterceptors,
   Body,
   Controller,
   Get,
@@ -120,6 +124,7 @@ import {
 
 @ApiTags('Area')
 @StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
+@UseInterceptors(HomePartAnswers)
 @Controller('properties/:propertyId/area')
 export class AreaController {
   constructor(private readonly areaService: AreaService) {}
@@ -143,6 +148,7 @@ export class AreaController {
   }
 
   @Get()
+  @UseGuards(SeesHomeGuard)
   @ApiOperation({ summary: 'Get area details by property ID' })
   @ApiResponse({
     status: 200,

@@ -5,6 +5,7 @@ import { AgentCode } from '@entities/agent/agent-code.entity';
 import { AgentsModule } from '@/modules/agents/agents.module';
 import { ApprovalsModule } from '@/modules/approvals/approvals.module';
 import { MailModule } from '@/modules/mail/mail.module';
+import { MinioModule } from '@/modules/minio/minio.module';
 import { NotificationsModule } from '@/modules/notifications/notifications.module';
 import { PaymentsModule } from '@/modules/payments/payments.module';
 import { RenewalsModule } from '@/modules/renewals/renewals.module';
@@ -30,7 +31,7 @@ import { ReportMessageController } from './report-message.controller';
 import { ZonesService } from './zones.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([MessageReport, Warning, AgentCode]), AgentsModule, ApprovalsModule, MailModule, NotificationsModule, PaymentsModule, RenewalsModule, ReviewsModule, SiteVisitsModule, StaffModule, ViewingsModule],
+  imports: [TypeOrmModule.forFeature([MessageReport, Warning, AgentCode]), AgentsModule, ApprovalsModule, MailModule, MinioModule, NotificationsModule, PaymentsModule, RenewalsModule, ReviewsModule, SiteVisitsModule, StaffModule, ViewingsModule],
   controllers: [DeskController, ReportMessageController],
   providers: [ZonesService, HelpService, PeopleService, BookingListService, MoneyListService, HomeListService, HomePageService, AgentListService, AgentDeskService, ChecksService, FindService, CalendarService, AssignService, OverviewService],
 })

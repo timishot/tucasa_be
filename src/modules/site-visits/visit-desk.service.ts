@@ -40,7 +40,7 @@ export class VisitDeskService {
 
   // ─── Seeing visits ───────────────────────────────────────
 
-  async view(v: SiteVisit, o: { full?: boolean } = {}) {
+  async view(v: SiteVisit, o: { full?: boolean; /** Who's looking. Only the person going gets the code to say at the gate. */ me?: string } = {}) {
     const p = v.property!;
     const [person, was, zone, lets, booked] = await Promise.all([
       this.staff.person(v.staffId),
@@ -68,7 +68,7 @@ export class VisitDeskService {
       suggestedDay: v.suggestedDay,
       suggestedPart: v.suggestedPart,
       note: v.note,
-      code: v.code,
+      code: o.me === v.staffId ? v.code : null,
       onTheWayAt: v.onTheWayAt,
       startedAt: v.startedAt,
       endedAt: v.endedAt,
@@ -103,7 +103,7 @@ export class VisitDeskService {
     });
     const zones = await this.staff.zoneNames(me);
     const leads = [...new Set((await Promise.all(me.zoneIds.map((z) => this.staff.leadsOf(z)))).flat().filter((l) => l.userId !== me.userId).map((l) => personName(l.user)))];
-    return { zones, lead: leads[0] ?? null, visits: await Promise.all(rows.map((v) => this.view(v))) };
+    return { zones, lead: leads[0] ?? null, visits: await Promise.all(rows.map((v) => this.view(v, { me: me.userId }))) };
   }
 
   async one(user: Users, id: string) {
@@ -112,7 +112,7 @@ export class VisitDeskService {
     if (v.staffId !== me.userId) await this.staff.must(user, 'home_checks', v.zoneId).catch(async (e) => {
       if (me.role !== 'read_only') throw e;
     });
-    return { ...(await this.view(v, { full: true })), mine: v.staffId === me.userId, canAssign: powersOf(me).includes('assign') && covers(me, v.zoneId) };
+    return { ...(await this.view(v, { full: true, me: me.userId })), mine: v.staffId === me.userId, canAssign: powersOf(me).includes('assign') && covers(me, v.zoneId) };
   }
 
   /** Every visit in my zones between two days. */
@@ -273,7 +273,7 @@ export class VisitDeskService {
   private async step(v: SiteVisit, from: S[], changes: Partial<SiteVisit>) {
     const done = await this.visits.update({ id: v.id, staffId: v.staffId!, status: In(from) }, changes as object);
     if (!done.affected) throw new ConflictException('This visit has already changed. Reload the page.');
-    return this.view(await this.find(v.id), { full: true });
+    return this.view(await this.find(v.id), { full: true, me: v.staffId! });
   }
 
   /** "Got it", from the person going. */

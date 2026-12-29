@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, UseInterceptors } from '@nestjs/common';
+import { HomeAnswers } from '@/common/interceptors/home-answers.interceptor';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '@thallesp/nestjs-better-auth';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
@@ -12,6 +13,7 @@ import { ListingFlowService } from './listing-flow.service';
 
 /** Who a home goes to next. Who may do what is decided in the service. */
 @ApiTags('Listing a home')
+@UseInterceptors(HomeAnswers)
 @Controller('listings')
 export class ListingFlowController {
   constructor(
