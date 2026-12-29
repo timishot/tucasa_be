@@ -7,6 +7,7 @@ import {
   HeadBucketCommand,
   CreateBucketCommand,
   DeleteObjectCommand,
+  ListObjectsV2Command,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { BadRequestException, Injectable, Logger, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
@@ -189,13 +190,26 @@ export class MinioService implements OnModuleInit {
     return { uploadUrl: url, fileUrl };
   }
 
-  /** What was really uploaded at one of our own public links; null if it isn't ours or isn't there. */
-  async uploaded(url: string): Promise<{ type: string; bytes: number } | null> {
-    const base = `${this.configService.get<string>('MINIO_ENDPOINT')}/${this.bucketName}/`;
-    const key = url.startsWith(base) ? url.slice(base.length) : '';
-    if (!/^[\w-]+$/.test(key)) return null;
+  /** The private files whose names start like this. Empty, and logged, when the store doesn't answer. */
+  async privateKeys(start: string): Promise<string[]> {
+    const keys: string[] = [];
+    let ContinuationToken: string | undefined;
     try {
-      const it = await this.internalClient.send(new HeadObjectCommand({ Bucket: this.bucketName, Key: key }));
+      do {
+        const page = await this.internalClient.send(new ListObjectsV2Command({ Bucket: this.privateBucket, Prefix: start, ContinuationToken }));
+        keys.push(...(page.Contents ?? []).flatMap((it) => it.Key ?? []));
+        ContinuationToken = page.NextContinuationToken;
+      } while (ContinuationToken);
+    } catch (err) {
+      this.logger.error(`Private files not listed: ${err.message}`);
+    }
+    return keys;
+  }
+
+  /** What a private file is; null if it isn't there. */
+  async privateFile(key: string): Promise<{ type: string; bytes: number } | null> {
+    try {
+      const it = await this.internalClient.send(new HeadObjectCommand({ Bucket: this.privateBucket, Key: key }));
       return { type: it.ContentType ?? '', bytes: it.ContentLength ?? 0 };
     } catch (err) {
       if (err?.$metadata?.httpStatusCode === 404) return null;

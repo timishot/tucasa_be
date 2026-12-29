@@ -4,6 +4,7 @@ import { Role } from '@/common/enums/role.enum';
 import { stayOf } from '@/modules/booking/tenancy';
 import { BookingsService } from '@/modules/booking/booking.service';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
+import { DocumentsService } from '@/modules/minio/documents.service';
 import { MinioService } from '@/modules/minio/minio.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
 import { Users } from '@database/entities';
@@ -29,6 +30,7 @@ export class AccountService {
     private readonly viewings: ViewingsService,
     private readonly market: MarketplaceService,
     private readonly files: MinioService,
+    private readonly documents: DocumentsService,
   ) {}
 
   /** Why the account can't be deleted yet, in words for them. Null when it can. */
@@ -64,7 +66,7 @@ export class AccountService {
     const selling = await this.ds.getRepository(MarketItem).find({ where: { sellerId: user.id, status: In([ItemStatus.SELLING, ItemStatus.RESERVED]) } });
     for (const item of selling) await this.market.remove(user.id, item.id);
 
-    const files: string[] = await this.ds.transaction(async (tx) => {
+    const { files, stays } = await this.ds.transaction(async (tx) => {
       const [row] = await tx.query(`SELECT "deletedAt" FROM "user" WHERE "id" = $1 FOR UPDATE`, [user.id]);
       if (!row || row.deletedAt) throw new BadRequestException('This account is already deleted.');
       const [checks] = await tx.query(`DELETE FROM "identity_checks" WHERE "userId" = $1 RETURNING "files"`, [user.id]);
@@ -76,6 +78,8 @@ export class AccountService {
       );
       // What they wrote and sent with requests that never became a stay.
       await tx.query(`UPDATE "bookings" SET "documents" = '[]', "specialRequests" = NULL WHERE "userId" = $1 AND "completedAt" IS NULL`, [user.id]);
+      await tx.query(`UPDATE "agent_profile" SET "idDocumentUrl" = NULL WHERE "userId" = $1`, [user.id]);
+      const stays: { url: string }[] = await tx.query(`SELECT d->>'url' AS "url" FROM "bookings", json_array_elements(CASE WHEN json_typeof("documents") = 'array' THEN "documents" ELSE '[]'::json END) d WHERE "userId" = $1`, [user.id]);
       for (const table of ['wishlists', 'saved_item', 'saved_places', 'saved_searches', 'notifications', 'twoFactor', 'account', 'session'])
         await tx.query(`DELETE FROM "${table}" WHERE "userId" = $1`, [user.id]);
       await tx.query(`DELETE FROM "city_requests" WHERE "userId" = $1 OR "email" = $2`, [user.id, user.email.toLowerCase()]);
@@ -86,9 +90,10 @@ export class AccountService {
           WHERE "id" = $1`,
         [user.id, GONE],
       );
-      return (checks as IdentityCheck[]).flatMap((c) => c.files.map((f) => f.key));
+      return { files: (checks as IdentityCheck[]).flatMap((c) => c.files.map((f) => f.key)), stays };
     });
     // The account is gone either way; a file that won't delete is logged there.
     await this.files.removePrivate(files);
+    await this.documents.forget(user.id, stays.map((d) => d.url));
   }
 }

@@ -163,8 +163,8 @@ export class DeskController {
   }
 
   @Get('agents/:id') @Sees('agents')
-  agent(@Param('id', ParseUUIDPipe) id: string) {
-    return this.agents.one(id);
+  agent(@Me() me: StaffMember, @Param('id', ParseUUIDPipe) id: string) {
+    return this.agents.one(me, id);
   }
 
   @Get('agent-applications') @Sees('applications')

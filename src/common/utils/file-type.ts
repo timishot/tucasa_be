@@ -6,6 +6,12 @@ export function idFileType(data: Buffer): { type: string; ext: string } | null {
   return null;
 }
 
+/** The same for a document a tenant sends, which may be a WebP photo too. */
+export function documentFileType(data: Buffer): { type: string; ext: string } | null {
+  const webp = data.subarray(0, 4).toString('latin1') === 'RIFF' && data.subarray(8, 12).toString('latin1') === 'WEBP';
+  return webp ? { type: 'image/webp', ext: 'webp' } : idFileType(data);
+}
+
 export const MAX_ID_FILE_BYTES = 10 * 1024 * 1024;
 
 /** The parts of a multer upload we use. */

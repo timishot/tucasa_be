@@ -9,6 +9,7 @@ import type { StaffMember } from '@entities/staff/staff-member.entity';
 import { siteUrl } from '@/common/utils/site';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { MailService } from '@/modules/mail/mail.service';
+import { DocumentsService } from '@/modules/minio/documents.service';
 import { zonesSeen } from '@/modules/staff/staff-powers';
 import { StaffService } from '@/modules/staff/staff.service';
 import type { CodeDto, GiveAgentDto, MeetDto, MetDto } from './desk.dto';
@@ -30,6 +31,7 @@ export class AgentDeskService {
     private readonly staff: StaffService,
     private readonly agents: AgentsService,
     private readonly mail: MailService,
+    private readonly documents: DocumentsService,
   ) {}
 
   // ─── Applications ────────────────────────────────────────
@@ -71,7 +73,7 @@ export class AgentDeskService {
     const p = await this.ds.getRepository(AgentProfile).findOne({ where: { id }, select: { id: true, idDocumentUrl: true } });
     if (!p?.idDocumentUrl) throw new NotFoundException('They have not sent an ID yet');
     await this.write(me, a, `Opened the ID photo for ${a.name}`);
-    return { url: p.idDocumentUrl };
+    return { url: await this.documents.open(p.idDocumentUrl) };
   }
 
   async meet(me: StaffMember, id: string, dto: MeetDto) {

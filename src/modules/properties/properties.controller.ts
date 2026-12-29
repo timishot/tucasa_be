@@ -12,7 +12,7 @@ import {
   Put,
   Delete,
   Query,
-  UseGuards,
+  UseInterceptors,
   NotFoundException,
 } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -28,11 +28,13 @@ import { OptionalAuth, Roles } from '@thallesp/nestjs-better-auth';
 import { Role as ROLE } from '@/common/enums/role.enum';
 import { OwnsProperty } from '@/common/guards/property-owner.guard';
 import { LandlordsService } from '@/modules/landords/landlords.service';
-import { toOpenProperty, toPublicProperty } from '@/common/utils/public-views';
+import { HomeAnswers } from '@/common/interceptors/home-answers.interceptor';
+import { toOpenProperty, toPublicProperty, toRunnersHome } from '@/common/utils/public-views';
 import { PropertyStatus } from '@entities/property/property.entity';
 
 
 @ApiTags('Properties')
+@UseInterceptors(HomeAnswers)
 @StaffCan('home_checks', { item: 'home', did: ({ name }) => (name ? `Changed the listing of ${name}` : null), oncePerHour: true })
 @Controller('properties')
 export class PropertiesController {
@@ -123,7 +125,8 @@ export class PropertiesController {
       );
     }
 
-    return this.propertiesService.findByLandlord(landlord.id, page, limit);
+    const mine = await this.propertiesService.findByLandlord(landlord.id, page, limit);
+    return { ...mine, data: mine.data.map((home) => toRunnersHome(home, user)) };
   }
 
   /** Open to everyone, so a shared link works before logging in. They get less than people who are logged in. */
@@ -141,9 +144,9 @@ export class PropertiesController {
     const property = await this.propertiesService.findById(id);
     const isAdmin = user?.role === ROLE.ADMIN;
     const isOwner = !!user && property.landlord?.userId === user.id;
-    if (isAdmin || isOwner) return (await this.propertiesService.withNames([property]))[0];
+    if (isAdmin || isOwner) return toRunnersHome((await this.propertiesService.withNames([property]))[0], user);
     // The agent who listed a home, or looks after it, sees it before it's live too.
-    if (user?.role === ROLE.AGENT && (await this.agents.homesOf(user.id)).includes(id)) return property;
+    if (user?.role === ROLE.AGENT && (await this.agents.homesOf(user.id)).includes(id)) return toRunnersHome(property, user);
 
     // Drafts / pending / inactive listings are visible to their owner and
     // admins only. Rented ones stay readable (tenants' booking pages).

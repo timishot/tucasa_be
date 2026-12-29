@@ -1,6 +1,10 @@
 // modules/properties/space-overview/space-overview.controller.ts
 import { StaffCan } from '@/modules/staff/staff-can';
+import { SeesHomeGuard } from '@/common/guards/sees-home.guard';
+import { HomePartAnswers } from '@/common/interceptors/home-answers.interceptor';
 import {
+  UseGuards,
+  UseInterceptors,
   Body,
   Controller,
   Get,
@@ -25,6 +29,7 @@ import {
 
 @ApiTags('Space Overview')
 @StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the listing of ${name}`, oncePerHour: true })
+@UseInterceptors(HomePartAnswers)
 @Controller('properties/:propertyId/space-overview')
 export class SpaceOverviewController {
   constructor(private readonly spaceOverviewService: SpaceOverviewService) {}
@@ -48,6 +53,7 @@ export class SpaceOverviewController {
   }
 
   @Get()
+  @UseGuards(SeesHomeGuard)
   @ApiOperation({ summary: 'Get space overview by property ID' })
   @ApiResponse({
     status: 200,

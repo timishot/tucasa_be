@@ -7,7 +7,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Wishlist } from '@entities/wishlist/wishlist.entity';
-import { Property } from '@entities/property/property.entity';
+import { Property, PropertyStatus } from '@entities/property/property.entity';
+import { toClosedHome, toPublicProperty } from '@/common/utils/public-views';
 import { PagedResponseDto } from '@/common/dto/paged.response.dto';
 
 @Injectable()
@@ -26,9 +27,10 @@ export class WishlistService {
     // Check if property exists
     const property = await this.propertyRepo.findOne({
       where: { id: propertyId },
+      relations: ['landlord', 'landlord.user'],
     });
 
-    if (!property) {
+    if (!property || !this.isOpen(property)) {
       throw new NotFoundException(`Property with ID ${propertyId} not found`);
     }
 
@@ -52,14 +54,25 @@ export class WishlistService {
     // ✅ Fetch with relations and handle null case
     const result = await this.wishlistRepo.findOne({
       where: { id: saved.id },
-      relations: ['property', 'property.media', 'property.spaceOverview'],
+      relations: ['property', 'property.media', 'property.spaceOverview', 'property.landlord', 'property.landlord.user'],
     });
 
     if (!result) {
       throw new NotFoundException('Failed to retrieve saved wishlist item');
     }
 
-    return result;
+    return this.shown(result);
+  }
+
+  /** Homes anyone logged in can open: live ones, and rented ones. */
+  private isOpen(home: Property): boolean {
+    return home.status === PropertyStatus.RENTED || (home.status === PropertyStatus.PUBLISHED && !home.landlord?.user?.banned);
+  }
+
+  /** A saved home as anyone else sees it. One that has left the site is only named. */
+  private shown(saved: Wishlist): Wishlist {
+    const home = saved.property;
+    return { ...saved, property: (home && (this.isOpen(home) ? toPublicProperty(home) : toClosedHome(home))) as Property };
   }
 
   /**
@@ -114,13 +127,15 @@ export class WishlistService {
         'property.area',
         'property.amenities',
         'property.rentalConditions',
+        'property.landlord',
+        'property.landlord.user',
       ],
       order: { createdAt: 'DESC' },
       skip: (page - 1) * limit,
       take: limit,
     });
 
-    return PagedResponseDto.of(wishlists, total, page, limit);
+    return PagedResponseDto.of(wishlists.map((w) => this.shown(w)), total, page, limit);
   }
 
   /**

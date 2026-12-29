@@ -6,10 +6,9 @@ import { Booking, BookingStatus, type RequestDocument } from '@entities/booking/
 import { DOCUMENT_NAMES, type AskAgainDto, type AskForDocumentDto, type SentDocumentDto, type SentFileDto } from '@/common/dto/booking.dto';
 import { personName } from '@/common/utils/format';
 import { AgentsService } from '@/modules/agents/agents.service';
-import { MinioService } from '@/modules/minio/minio.service';
+import { DocumentsService } from '@/modules/minio/documents.service';
 import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 
-const CAN_SHOW = /^(image\/(jpeg|png|webp)|application\/pdf)$/;
 /** Documents only change while the request is open. */
 const OPEN = [BookingStatus.PENDING, BookingStatus.CONFIRMED];
 
@@ -20,19 +19,23 @@ export class RequestDocumentsService {
     private readonly ds: DataSource,
     private readonly agents: AgentsService,
     private readonly news: TenantNewsService,
-    private readonly store: MinioService,
+    private readonly files: DocumentsService,
   ) {}
 
   /** A document sent with a new request, with what the file really is. */
-  async received({ name, type, url, fileName }: SentDocumentDto) {
-    return { name, type, url, file: await this.fileAt({ url, fileName }, name) };
+  async received(tenantId: string, { name, type, url, fileName }: SentDocumentDto) {
+    return { name, type, url, file: await this.fileAt(tenantId, { url, fileName }, name) };
   }
 
-  /** Only photos and PDFs uploaded to our own store: whoever answers opens them on our page. */
-  private async fileAt({ url, fileName }: SentFileDto, document: string): Promise<NonNullable<RequestDocument['file']>> {
-    const it = await this.store.uploaded(url);
+  /** A link to one of them that soon stops working, for someone who may see this request's documents. */
+  link(booking: Pick<Booking, 'documents'>, documentId: string): Promise<string> {
+    return this.files.open(booking.documents?.find((d) => d.id === documentId)?.url);
+  }
+
+  /** Only a file this tenant uploaded to our private store, where its kind was checked. */
+  private async fileAt(tenantId: string, { url, fileName }: SentFileDto, document: string): Promise<NonNullable<RequestDocument['file']>> {
+    const it = await this.files.theirs(url, tenantId);
     if (!it) throw new BadRequestException({ code: 'DOCUMENT_GONE', message: `Your ${document.toLowerCase()} didn't upload properly. Choose it again.` });
-    if (!CAN_SHOW.test(it.type)) throw new BadRequestException({ code: 'DOCUMENT_KIND', message: `Your ${document.toLowerCase()} needs to be a photo or a PDF.` });
     return { name: fileName ?? null, ...it };
   }
 
@@ -69,7 +72,7 @@ export class RequestDocumentsService {
   }
 
   async sendAgain(bookingId: string, documentId: string, tenantId: string, dto: SentFileDto): Promise<void> {
-    const file = await this.fileAt(dto, 'document');
+    const file = await this.fileAt(tenantId, dto, 'document');
     const first = await this.sendAsked(bookingId, documentId, tenantId, dto.url, file);
     if (first) return void this.agents.notifyDocumentSent(bookingId, first, false);
     const doc = await this.change(

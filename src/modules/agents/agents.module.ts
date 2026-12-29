@@ -5,6 +5,7 @@ import { Booking } from '@entities/booking/booking.entity';
 import { PaymentAllocation } from '@entities/payments';
 import { DatabaseModule } from '@/database/database.module';
 import { IdentityCheckModule } from '@/modules/identity-check/identity-check.module';
+import { MinioModule } from '@/modules/minio/minio.module';
 import { MailModule } from '@/modules/mail/mail.module';
 import { PaystackModule } from '@/modules/providers/paystack/paystack.module';
 import {
@@ -17,7 +18,7 @@ import { AgentsService } from './agents.service';
 import { HomePeopleService } from './home-people.service';
 
 @Module({
-  imports: [DatabaseModule, IdentityCheckModule, MailModule, PaystackModule, TypeOrmModule.forFeature([Booking, PaymentAllocation])],
+  imports: [DatabaseModule, IdentityCheckModule, MailModule, MinioModule, PaystackModule, TypeOrmModule.forFeature([Booking, PaymentAllocation])],
   controllers: [
     AgentsController,
     AgentAssignmentsController,

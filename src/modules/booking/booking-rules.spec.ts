@@ -1,4 +1,5 @@
-import { BookingStatus as S } from '@entities/booking/booking.entity';
+import * as rules from './booking-rules';
+import { BookingStatus as S, BookingStatus } from '@entities/booking/booking.entity';
 import { approvalCovers, statusChangeProblem } from './booking-rules';
 
 describe('Changing a request by hand', () => {
@@ -46,5 +47,31 @@ describe('Whether the yes still stood when the money was paid', () => {
   it('never counts one on a request that was cancelled, rejected, unanswered or whose lease ended', () => {
     for (const s of [S.CANCELLED, S.REJECTED, S.PENDING]) expect(approvalCovers(b(s), before)).toBe(false);
     expect(approvalCovers(b(S.EXPIRED, new Date()), before)).toBe(false);
+  });
+});
+
+describe('seesDocuments', () => {
+  const landlord = { id: 'landlord', role: 'landlord' };
+  const of = (status: BookingStatus, completedAt: Date | null = null) => ({ userId: 'tenant', status, completedAt });
+
+  it.each([BookingStatus.REJECTED, BookingStatus.CANCELLED, BookingStatus.EXPIRED])('hides them from whoever answers once it is %s', (status) => {
+    expect(rules.seesDocuments(of(status), landlord)).toBe(false);
+    expect(rules.seesDocuments(of(status))).toBe(false);
+    expect(rules.seesDocuments(of(status), { id: 'tenant', role: 'tenant' })).toBe(true);
+    expect(rules.seesDocuments(of(status), { id: 'staff', role: 'admin' })).toBe(true);
+  });
+
+  it('shows them while a request is open, and for someone who lived there', () => {
+    for (const status of [BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.COMPLETED]) expect(rules.seesDocuments(of(status), landlord)).toBe(true);
+    expect(rules.seesDocuments(of(BookingStatus.EXPIRED, new Date()), landlord)).toBe(true);
+  });
+});
+
+describe('A document in an answer', () => {
+  const doc = { id: 'd', name: 'Proof of identity', url: 'private:documents/ana/1.jpg' };
+
+  it('says where the file is kept only to the tenant who sent it', () => {
+    expect(rules.documentFor({ userId: 'ana' }, doc, { id: 'ana' })).toEqual(doc);
+    for (const viewer of [{ id: 'landlord' }, undefined]) expect(rules.documentFor({ userId: 'ana' }, doc, viewer)).toEqual({ id: 'd', name: 'Proof of identity' });
   });
 });
