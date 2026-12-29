@@ -46,6 +46,7 @@ function make(viewing: any = {}, rent: any = null) {
   const svc = new ViewingsService(
     viewings, {} as any, {} as any, {} as any, {} as any, {} as any, payments, {} as any, paystack, {} as any, {} as any, {} as any, news, missed,
   );
+  (svc as any).flags.find ??= async () => [];
   jest.spyOn(svc as any, 'checkFlag').mockResolvedValue(undefined);
   jest.spyOn(svc as any, 'notify').mockResolvedValue(undefined);
   jest.spyOn(svc, 'hostFor').mockResolvedValue({ userId: 'u-1', isAgent: false, email: 'host@example.test', name: null });

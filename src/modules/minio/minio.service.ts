@@ -24,6 +24,10 @@ export const UPLOAD_TYPES = [
   'text/plain',
 ];
 
+const MB = 1024 * 1024;
+/** The biggest the website sends: 15 MB photos of homes, 100 MB videos and 10 MB files. */
+export const mostBytes = (type: string) => (type.startsWith('image/') ? 15 : type.startsWith('video/') ? 100 : 10) * MB;
+
 /** Marks a stored address as a key in the private store rather than a web address. */
 export const PRIVATE_FILE = 'private:';
 
@@ -171,23 +175,34 @@ export class MinioService implements OnModuleInit {
     }
   }
 
-  async getPresignedUploadUrl(contentType: string) {
+  /** The link takes one file of this type and exactly this size. */
+  async getPresignedUploadUrl(contentType: string, bytes?: number) {
     if (!UPLOAD_TYPES.includes(contentType)) throw new BadRequestException("We can't take this type of file");
+    // A website from before this doesn't say the size. Only a development copy may still run one.
+    if (bytes === undefined && process.env.NODE_ENV === 'production') throw new BadRequestException('Reload the page and add your file again');
+    if (bytes !== undefined && !(Number.isInteger(bytes) && bytes > 0)) throw new BadRequestException('This file is empty. Choose another one.');
+    if (bytes && bytes > mostBytes(contentType)) throw new BadRequestException(`This file is over ${mostBytes(contentType) / MB} MB. Choose a smaller one.`);
     const filename = crypto.randomUUID();
     const command = new PutObjectCommand({
       Bucket: this.bucketName,
       Key: filename,
       ContentType: contentType,
+      ContentLength: bytes,
     });
 
     const url = await getSignedUrl(this.s3Client, command, {
       expiresIn: this.configService.get<number>('MINIO_EXPIRATION_TIME'),
-      // Signed, so the link only takes the type it was asked for.
-      signableHeaders: new Set(['content-type']),
+      // Signed, so the link only takes the type and size it was asked for.
+      signableHeaders: new Set(['content-type', 'content-length']),
     });
     const fileUrl = `${this.configService.get<string>('MINIO_ENDPOINT')}/${this.bucketName}/${filename}`;
 
     return { uploadUrl: url, fileUrl };
+  }
+
+  /** An address in our own public store. */
+  isOurs(url: string): boolean {
+    return !!this.bucketName && url.startsWith(`${this.configService.get<string>('MINIO_ENDPOINT')}/${this.bucketName}/`);
   }
 
   /** The private files whose names start like this. Empty, and logged, when the store doesn't answer. */

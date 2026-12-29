@@ -27,7 +27,6 @@ import {
   AssignRequestDto,
   CreateAgentRequestDto,
   CreateAssignmentDto,
-  CreateTucasaAgentDto,
   DeclineRequestDto,
   InviteAgentDto,
   UpdateAssignmentDto,
@@ -50,14 +49,6 @@ export class AgentsController {
   @ApiOperation({ summary: 'List agents (Admin only)' })
   list(@Query() query: AgentListQueryDto) {
     return this.agents.listAgents(query);
-  }
-
-  @Post()
-  @StaffCan('agents', { item: 'agent', did: ({ body }) => `Added ${body.name ?? body.email ?? 'an agent'} as a TuCasa agent` })
-  @Roles([ROLE.ADMIN])
-  @ApiOperation({ summary: 'Make an existing account a TuCasa agent (Admin only)' })
-  create(@Body() dto: CreateTucasaAgentDto, @CurrentUser() user: Users) {
-    return this.agents.createTucasaAgent(dto, user.id);
   }
 
   @Post('apply')

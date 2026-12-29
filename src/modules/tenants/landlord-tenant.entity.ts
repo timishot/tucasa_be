@@ -67,6 +67,14 @@ export class LandlordTenant {
   @Column({ type: 'timestamptz', nullable: true })
   invitedAt: Date | null;
 
+  /** Their account, once they've said they live there. Until then the landlord isn't told whether they have one. */
+  @Column({ type: 'uuid', nullable: true })
+  acceptedById: string | null;
+
+  /** They said it isn't them. Never sent to the landlord. */
+  @Column({ type: 'timestamptz', nullable: true, select: false })
+  declinedAt: Date | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

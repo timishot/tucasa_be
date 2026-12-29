@@ -38,8 +38,13 @@ export class StaffTeamService implements OnModuleInit {
   onModuleInit() {
     this.approvals.handle('access', {
       approve: async (a) => {
-        if (a.data.inviteId) await this.send(a.data.inviteId);
-        else await this.change(a.data.userId, a.data.seat);
+        if (a.data.inviteId) return this.send(a.data.inviteId);
+        const { userId, seat, off } = a.data;
+        // Others may have gone since this was asked for.
+        const now = await this.staff.person(userId);
+        if (now?.active && now.role === 'super_admin' && seat?.role !== 'super_admin') await this.keepOneSuper(userId);
+        if (off) await this.switchOff(userId);
+        else await this.change(userId, seat);
       },
       drop: async (a) => {
         if (a.data.inviteId) await this.ds.getRepository(StaffInvite).update(a.data.inviteId, { status: 'cancelled' });
@@ -176,7 +181,10 @@ export class StaffTeamService implements OnModuleInit {
   async edit(me: StaffMember, userId: string, dto: EditStaffDto) {
     const m = await this.mine(me, userId);
     const seat = await this.seat(me, dto);
-    if (m.role === 'super_admin' && seat.role !== 'super_admin') await this.keepOneSuper(userId);
+    if (m.role === 'super_admin' && seat.role !== 'super_admin') {
+      await this.askToRemove(me, m, seat, dto.why);
+      return { state: 'approval' as const };
+    }
     if (highRole(seat) !== highRole(m) && (await this.needsSecond(seat))) {
       const why = dto.why?.trim();
       if (!why) throw new BadRequestException('Say why they need this access');
@@ -189,17 +197,24 @@ export class StaffTeamService implements OnModuleInit {
     return { state: 'saved' as const };
   }
 
-  /** Signs them out everywhere. What they did stays in the log. */
-  async turnOff(me: StaffMember, userId: string) {
+  /** Signs them out everywhere. What they did stays in the log. A Super admin goes only when a second one agrees. */
+  async turnOff(me: StaffMember, userId: string, why?: string) {
     const m = await this.mine(me, userId);
-    if (m.role === 'super_admin') await this.keepOneSuper(userId);
+    if (m.role === 'super_admin') {
+      await this.askToRemove(me, m, null, why);
+      return { state: 'approval' as const };
+    }
+    await this.switchOff(userId);
+    await this.staff.log(me, { did: `Turned off ${personName(m.user)}'s access`, itemType: 'staff', itemId: userId, item: personName(m.user) });
+    return { state: 'off' as const };
+  }
+
+  private async switchOff(userId: string) {
     await this.ds.transaction(async (em) => {
       await em.update(StaffMember, userId, { active: false });
       await em.update(Users, userId, { banned: true, banReason: 'Staff access turned off' });
       await em.query(`DELETE FROM "session" WHERE "userId" = $1`, [userId]);
     });
-    await this.staff.log(me, { did: `Turned off ${personName(m.user)}'s access`, itemType: 'staff', itemId: userId, item: personName(m.user) });
-    return this.member(me, userId);
   }
 
   async turnOn(me: StaffMember, userId: string) {
@@ -327,6 +342,35 @@ export class StaffTeamService implements OnModuleInit {
         back: { title: `Decline ${role} access for ${a.name}?`, text: a.isNew ? 'No invite is sent. Whoever asked sees your reason.' : 'Their role stays as it is. Whoever asked sees your reason.' },
         meanwhile: a.isNew ? `${a.name} gets an invite once another Super admin approves.` : `${a.name} keeps the role they have until then.`,
         done: a.isNew ? `${a.name} has an invite. It runs out in ${INVITE_DAYS} days.` : `${a.name} now has ${role} access.`,
+        href: '/settings/staff',
+      },
+    });
+  }
+
+  /** Taking away Super admin: turned off, or moved to `seat`. One person can't clear the others out and then approve their own work. */
+  private async askToRemove(me: StaffMember, m: StaffMember, seat: Seat | null, reason?: string) {
+    await this.keepOneSuper(m.userId);
+    const why = reason?.trim();
+    if (!why) throw new BadRequestException('Say why they should stop being a Super admin');
+    const name = personName(m.user) ?? 'Staff';
+    const role = seat && roleName(seat);
+    const left = (await this.staff.everyone()).filter((o) => o.active && o.role === 'super_admin' && o.userId !== m.userId).map((o) => personName(o.user));
+    await this.approvals.raise(me, {
+      kind: 'access',
+      title: role ? `Change ${name} from Super admin to ${role}` : `Turn off ${name}'s Super admin access`,
+      reason: why,
+      itemType: 'staff',
+      itemId: m.userId,
+      item: name,
+      data: seat ? { userId: m.userId, seat } : { userId: m.userId, off: true },
+      detail: {
+        groups: [{ title: 'Access', rows: [['Role now', 'Super admin'], ['Role after', role ?? 'None, their access is off'], ['Super admins left', `${left.length}, ${left.join(', ')}`]] }],
+        approve: role
+          ? { title: `Change ${name} to ${role}?`, text: `${name}'s role changes straight away.`, action: 'Approve the change' }
+          : { title: `Turn off ${name}'s access?`, text: `${name} is signed out everywhere and can't sign in.`, action: 'Turn off access' },
+        back: { title: `Keep ${name} as a Super admin?`, text: 'Nothing changes. Whoever asked sees your reason.' },
+        meanwhile: `${name} stays a Super admin until another Super admin approves.`,
+        done: role ? `${name} is now ${role}.` : `${name}'s access is off.`,
         href: '/settings/staff',
       },
     });

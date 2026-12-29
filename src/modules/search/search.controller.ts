@@ -74,7 +74,7 @@ export class SearchController {
   @Post('cities/ask')
   @AllowAnonymous()
   askForCity(@Req() req: Request & { user?: Users }, @Body() dto: AskForCityDto) {
-    const sender = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() || req.ip || 'unknown';
+    const sender = req.ip || 'unknown';
     return this.cities.ask(dto, sender, req.user);
   }
 

@@ -71,19 +71,11 @@ export class TenantsController {
     return t;
   }
 
-  /** People with these email addresses who have joined TuCasa and proved the address is theirs. */
-  private async joined(emails: (string | null)[]): Promise<Map<string, string>> {
-    const wanted = [...new Set(emails.filter((e): e is string => !!e).map((e) => e.toLowerCase()))];
-    if (!wanted.length) return new Map();
-    const found = await this.users.find({ where: { email: In(wanted), emailVerified: true }, select: { id: true, email: true } });
-    return new Map(found.map((u) => [u.email.toLowerCase(), u.id]));
-  }
-
-  /** Asks them to join, so they and the landlord can message. Never stops the landlord adding them. */
+  /** Asks them to say yes, so they and the landlord can message. Never stops the landlord adding them, or tells the landlord if they have an account. */
   private async invite(landlord: Users, tenant: LandlordTenant, home: Property) {
     const today = await this.tenants.countBy({ landlordUserId: landlord.id, invitedAt: MoreThan(new Date(Date.now() - 864e5)) });
     if (!tenant.email || today >= INVITES_A_DAY) return;
-    const has = (await this.joined([tenant.email])).size > 0;
+    const has = await this.users.existsBy({ email: tenant.email.toLowerCase(), emailVerified: true });
     const who = personName(landlord) || 'Your landlord';
     await this.tenants.update(tenant.id, { invitedAt: new Date() });
     await this.mail.sendAgentNotice(
@@ -91,10 +83,10 @@ export class TenantsController {
       `${who} added you as a tenant on TuCasa`,
       [
         `${who} says you live in ${theHome(home)}.`,
-        has ? 'You can message each other about the home on TuCasa.' : 'Join TuCasa with this email address and you can message each other about the home.',
-        "If you don't know them, you can ignore this email.",
+        has ? 'If that is right, say yes on TuCasa and you can message each other about the home.' : 'If that is right, join TuCasa with this email address and say yes. Then you can message each other about the home.',
+        "If you don't know them, you can ignore this email. They won't see whether you have an account.",
       ],
-      { url: `${siteUrl()}${has ? '/tenant/messages' : '/sign-up'}`, label: has ? 'Open your messages' : 'Join TuCasa' },
+      { url: `${siteUrl()}${has ? '/tenant/messages' : '/sign-up?next=/tenant/messages'}`, label: has ? 'Answer on TuCasa' : 'Join TuCasa' },
       undefined,
       true,
     );
@@ -156,7 +148,6 @@ export class TenantsController {
     });
 
     const added = await this.tenants.find({ where: { landlordUserId: user.id, propertyId: In([...byId.keys()]) } });
-    const joined = await this.joined(added.map((t) => t.email));
     const fromLandlord = added.map((t) => ({
       id: t.id,
       bookingId: null,
@@ -164,8 +155,8 @@ export class TenantsController {
       name: t.name,
       phone: t.phone,
       email: t.email,
-      /** Once they join with this email, the landlord can message them. */
-      userId: joined.get(t.email?.toLowerCase() ?? '') ?? null,
+      /** Set once they've said they live there, so the landlord can message them. */
+      userId: t.acceptedById,
       invitedAt: t.invitedAt,
       files: t.files.map(({ key: _, ...f }) => f),
       home: home(t.propertyId),
@@ -219,7 +210,7 @@ export class TenantsController {
       }),
     );
     void this.invite(user, tenant, home).catch((err) => this.logger.error(`Invite to tenant ${tenant.id} not sent: ${err.message}`));
-    return tenant;
+    return { id: tenant.id };
   }
 
   @Post(':id/files')
@@ -280,7 +271,7 @@ export class TenantsController {
     const t = await this.mine(user, id);
     const on = str(body?.on, 10) ?? isoDay(new Date());
     if (!DAY.test(on) || on < t.movedInOn) throw new BadRequestException('Pick a day after they moved in.');
-    t.movedOutOn = on;
-    return this.tenants.save(t);
+    await this.tenants.update(t.id, { movedOutOn: on });
+    return { id: t.id, movedOutOn: on };
   }
 }

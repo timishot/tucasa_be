@@ -111,10 +111,9 @@ export class UsersService {
       filteredDto.phoneNumber = phone;
     }
 
-    Object.assign(user, filteredDto);
-
-    const updatedUser = await this.userRepo.save(user);
-    return this.sanitizeUser(updatedUser);
+    // Only what they changed: saving the whole account could undo a suspension made at the same moment.
+    if (Object.keys(filteredDto).length) await this.userRepo.update(id, filteredDto);
+    return this.sanitizeUser(await this.findById(id));
   }
 
   /**

@@ -8,7 +8,9 @@ import {
   IsEnum,
   MinLength,
   MaxLength,
+  Matches,
 } from 'class-validator';
+import { LONGEST_NAME, NAME_OK, NAME_WORDS } from '@/common/utils/person-name';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Role } from '@database/entities';
 import { Type } from 'class-transformer';
@@ -17,11 +19,15 @@ export class CreateUserDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(LONGEST_NAME, { message: NAME_WORDS })
+  @Matches(NAME_OK, { message: NAME_WORDS })
   firstName?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(LONGEST_NAME, { message: NAME_WORDS })
+  @Matches(NAME_OK, { message: NAME_WORDS })
   lastName?: string;
 
   @ApiProperty({ example: 'user@example.com' })
@@ -45,11 +51,15 @@ export class UpdateUserDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(LONGEST_NAME, { message: NAME_WORDS })
+  @Matches(NAME_OK, { message: NAME_WORDS })
   firstName?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(LONGEST_NAME, { message: NAME_WORDS })
+  @Matches(NAME_OK, { message: NAME_WORDS })
   lastName?: string;
 
   @ApiPropertyOptional()

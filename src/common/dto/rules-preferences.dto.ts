@@ -128,6 +128,7 @@ export class CreateRulesPreferencesDto {
   @ApiPropertyOptional({ example: 'No parties after 10 PM' })
   @IsOptional()
   @IsString()
+  @MaxLength(2000)
   additionalRules?: string;
 
   @IsOptional()
@@ -245,6 +246,7 @@ export class UpdateRulesPreferencesDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(2000)
   additionalRules?: string;
 
   @IsOptional()

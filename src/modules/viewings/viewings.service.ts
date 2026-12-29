@@ -606,7 +606,7 @@ export class ViewingsService {
     void this.notify(v.tenant.email, 'Your inspection is confirmed', [
       `Your inspection is on ${whenInLagos(v.startsAt)}. Give your 4-digit code at the gate. Don't pay anyone at the inspection.`,
     ]);
-    return this.view(v);
+    return this.hostView(v);
   }
 
   /** Other times the host could show this home before the tenant's approval ends. */
@@ -619,6 +619,7 @@ export class ViewingsService {
   /** The host can't do the time asked for. The tenant accepts, picks another, or cancels with a full refund. */
   async suggestTime(user: Users, id: string, dto: SuggestTimeDto) {
     const v = await this.hostViewing(user, id);
+    await this.identity.assertAgent(user);
     if (v.status !== ViewingStatus.REQUESTED) throw new BadRequestException("You can only suggest another time before you've confirmed");
     const startsAt = new Date(dto.startsAt);
     const { slots } = await this.timesToSuggest(user, id);
@@ -631,7 +632,7 @@ export class ViewingsService {
       `${personName(user) ?? 'The host'} can't do ${whenInLagos(v.startsAt)} for ${theHome(v.property)}, and suggests ${whenInLagos(startsAt)} instead.`,
       'Open the inspection in your bookings to accept it or pick another time. You don\'t pay again.',
     ]);
-    return this.view({ ...v, ...suggestion });
+    return this.hostView({ ...v, ...suggestion });
   }
 
   /** The host types the tenant's code at the gate. */
@@ -648,7 +649,7 @@ export class ViewingsService {
     if (withCode?.checkinCode !== dto.code) throw new BadRequestException({ code: 'WRONG_CODE', message: "That code doesn't match. Ask the tenant to read it again." });
     await this.change(v, { status: ViewingStatus.DONE, checkedInAt: new Date(), checkedInWithCode: true });
     await this.earn(v);
-    return this.view(v);
+    return this.hostView(v);
   }
 
   /** No code (dead phone): the tenant confirms within 24h; silence counts as done. */
@@ -665,7 +666,7 @@ export class ViewingsService {
     void this.notify(v.tenant.email, 'Did you see the home?', [
       'The host marked your inspection as done without your code. Tell us within 24 hours if you did not see the home, and we will refund your fee.',
     ]);
-    return this.view(v);
+    return this.hostView(v);
   }
 
   /** The tenant didn't come; they can dispute it within 24h. */
@@ -676,7 +677,7 @@ export class ViewingsService {
     await this.change(v, { status: ViewingStatus.NO_SHOW, tenantAnswerBy: new Date(Date.now() + TENANT_ANSWER_HOURS * 3_600_000) });
     await this.earn(v);
     void this.news.markedAsMissed(v.id);
-    return this.view(v);
+    return this.hostView(v);
   }
 
   /** The host can't make it: the tenant always gets the fee back. */
@@ -687,7 +688,7 @@ export class ViewingsService {
     v.cancelledBy = 'host';
     await this.cancelAndRefund(v, reason || 'Cancelled by the host', true);
     void this.news.inspectionCancelledByHost(v.id);
-    return this.view(v);
+    return this.hostView(v);
   }
 
   /** The tenant's name and account photo, so a host without the code can check who it is. */
@@ -864,7 +865,7 @@ export class ViewingsService {
       relations: ['tenant', 'property', 'booking'],
       order: { startsAt: 'ASC' },
     });
-    return rows.filter((v) => !neverPaid(v)).map((v) => this.view(v));
+    return this.forHost(rows.filter((v) => !neverPaid(v)));
   }
 
   /** Landlord view of viewings on their homes (read-only when an agent shows them). */
@@ -886,10 +887,31 @@ export class ViewingsService {
       const agent = await this.agents.agentLookingAfter(pid);
       hosts.set(pid, agent?.name ?? null);
     }
-    return rows.map((v) => ({
-      ...this.view(v),
+    return (await this.forHost(rows)).map((v) => ({
+      ...v,
       hostName: v.hostUserId === user.id ? null : (hosts.get(v.propertyId) ?? 'Your agent'),
     }));
+  }
+
+  /**
+   * What the landlord or agent sees of a visit. Nothing here says a fee went back, or whether
+   * this one was paid out: either would show which tenant reported being asked for money.
+   */
+  private async forHost(rows: Viewing[]) {
+    const checking = rows.length
+      ? await this.flags.find({ where: { propertyId: In([...new Set(rows.map((v) => v.propertyId))]), status: In([FlagStatus.OPEN, FlagStatus.UNDER_REVIEW]) }, select: { id: true, propertyId: true } })
+      : [];
+    return rows.map((v) => {
+      const {
+        refundedAt: _r, hostPayout: _h, hostPaidAt: _p, updatedAt: _u, paymentReference: _f, paystackTransactionId: _t,
+        creditHeldByPaymentId: _c, creditUsedByPaymentId: _d, ...shown
+      } = this.view(v);
+      return { ...shown, onHold: checking.some((f) => f.propertyId === v.propertyId) };
+    });
+  }
+
+  private async hostView(v: Viewing) {
+    return (await this.forHost([v]))[0];
   }
 
   private view(v: Viewing, opts: { withCode?: boolean } = {}) {

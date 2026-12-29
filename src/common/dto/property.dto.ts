@@ -90,31 +90,37 @@ export class CreatePropertyDto {
   @ApiPropertyOptional({ example: 'Lagos' })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   lga?: string;
 
   @ApiPropertyOptional({ example: 'Lagos' })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   state?: string;
 
   @ApiPropertyOptional({ example: 'Nigeria' })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   country?: string;
 
   @ApiPropertyOptional({ example: '123 Main Street' })
   @IsOptional()
   @IsString()
+  @MaxLength(300)
   address?: string;
 
   @ApiPropertyOptional({ example: 'Victoria Island' })
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   street?: string;
 
   @ApiPropertyOptional({ example: '100001' })
   @IsOptional()
   @IsString()
+  @MaxLength(20)
   zipCode?: string;
 
   @ApiPropertyOptional({ example: 7.3027, description: "Latitude of the home's gate" })
@@ -189,25 +195,30 @@ export class UpdatePropertyDto {
   @ApiPropertyOptional({ example: 'Lagos' })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   lga?: string;
 
   @ApiPropertyOptional({ example: 'Lagos' })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   state?: string;
 
   @ApiPropertyOptional({ example: 'Nigeria' })
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   country?: string;
 
   @ApiPropertyOptional({ example: '123 Main Street' })
   @IsOptional()
   @IsString()
+  @MaxLength(300)
   address?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   street?: string;
 
   @ApiPropertyOptional({ example: 7.3027, description: "Latitude of the home's gate" })

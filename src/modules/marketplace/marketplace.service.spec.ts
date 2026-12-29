@@ -17,6 +17,7 @@ function make(item: Partial<MarketItem> = {}) {
       Object.assign(sofa, changes);
       return { affected: 1 };
     }),
+    count: jest.fn(async () => 0),
     create: jest.fn((x) => x),
     save: jest.fn(async (x) => ({ id: 'i-2', ...x })),
   };
@@ -72,6 +73,13 @@ describe('MarketplaceService', () => {
     const { svc } = make();
     await expect(svc.create(KEMI, { photos: ['https://elsewhere.test/a.jpg'] } as any)).rejects.toBeInstanceOf(BadRequestException);
     await expect(svc.create(KEMI, { photos: [OURS + 'b'], price: 500 } as any)).resolves.toMatchObject({ price: 500 });
+  });
+
+  it('takes no more items than the limit, and no padded photo addresses', async () => {
+    const { svc, items } = make();
+    await expect(svc.create(KEMI, { photos: [OURS + 'a' + '?'.repeat(500)] } as any)).rejects.toBeInstanceOf(BadRequestException);
+    items.count.mockResolvedValue(100);
+    await expect(svc.create(KEMI, { photos: [OURS + 'a'] } as any)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('only lets people with a checked phone sell', async () => {

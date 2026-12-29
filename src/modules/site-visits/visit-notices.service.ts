@@ -5,6 +5,7 @@ import { Property } from '@entities/property/property.entity';
 import type { SiteVisit } from '@entities/site-visit/site-visit.entity';
 import type { StaffMember } from '@entities/staff/staff-member.entity';
 import { personName } from '@/common/utils/format';
+import { within } from '@/common/utils/limits';
 import { adminSiteUrl } from '@/common/utils/site';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { MailService } from '@/modules/mail/mail.service';
@@ -16,6 +17,11 @@ import { TwilioService } from '@/modules/twilio/twilio.service';
 type Text = { text: string; label?: string; sms?: string; key: string };
 
 const first = (name: string | null) => name?.split(' ')[0] ?? 'TuCasa';
+
+/** For someone with no account: never the landlord's own words, which could say anything. */
+const SHOWN = "the home you're showing";
+/** Texts about visits one such number gets in a day. */
+const TEXTS_TO_ONE = 8;
 
 /** Tells everyone around a TuCasa visit what they need to know. Never throws. */
 @Injectable()
@@ -59,7 +65,7 @@ export class VisitNoticesService {
 
   /** Someone with no account is shown the home by text only. */
   private async textShower(v: SiteVisit, words: string): Promise<void> {
-    if (v.shownBy === 'other' && v.showerPhone && this.sms.canText) await this.sms.text(v.showerPhone, `TuCasa: ${words}`);
+    if (v.shownBy === 'other' && v.showerPhone && this.sms.canText && (await within(this.ds, `shower:${v.showerPhone}`, TEXTS_TO_ONE, 'day'))) await this.sms.text(v.showerPhone, `TuCasa: ${words}`);
   }
 
   private async tellStaff(to: StaffMember[] | StaffMember | null, subject: string, text: string, path: string, sms = text): Promise<void> {
@@ -108,7 +114,7 @@ export class VisitNoticesService {
           : `TuCasa visits ${theHome(p)} on ${when}. ${who} comes to check it.`;
       await Promise.all([
         this.tellHost(p, { key: `site-visit:${v.id}:${v.startsAt!.getTime()}`, text: words, sms: words }),
-        this.textShower(v, `${who} from TuCasa visits ${at} on ${when}. You're down as the person showing it.`),
+        this.textShower(v, `${who} from TuCasa visits ${SHOWN} on ${when}. You're down as the person showing it.`),
         this.newForStaff(v, p),
       ]);
     });
@@ -163,7 +169,7 @@ export class VisitNoticesService {
       const p = await this.home(v.propertyId);
       const when = v.startsAt ? `on ${whenInLagos(v.startsAt)}` : 'when you suggested';
       const words = `Nobody from TuCasa is free ${when}, so your visit to ${theHome(p)} is cancelled. ${this.next(v)}`;
-      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:nobody`, text: words, label: this.button(v), sms: words }), this.textShower(v, `The visit to ${theHome(p)} ${when} is cancelled.`)]);
+      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:nobody`, text: words, label: this.button(v), sms: words }), this.textShower(v, `The visit to ${SHOWN} ${when} is cancelled.`)]);
     });
   }
 
@@ -173,7 +179,7 @@ export class VisitNoticesService {
       const p = await this.home(v.propertyId);
       const when = v.startsAt ? ` on ${whenInLagos(v.startsAt)}` : '';
       const words = `TuCasa can't make the visit to ${theHome(p)}${when}. ${why} ${this.next(v)}`;
-      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:called-off`, text: words, label: this.button(v), sms: words }), this.textShower(v, `The visit to ${theHome(p)}${when} is cancelled.`), this.staffFreed(v, why)]);
+      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:called-off`, text: words, label: this.button(v), sms: words }), this.textShower(v, `The visit to ${SHOWN}${when} is cancelled.`), this.staffFreed(v, why)]);
     });
   }
 
@@ -190,8 +196,8 @@ export class VisitNoticesService {
   onTheWay(v: SiteVisit) {
     return this.quietly('On the way', async () => {
       const [p, who] = [await this.home(v.propertyId), await this.who(v.staffId)];
-      const words = `${who} is on the way to ${theHome(p)}. They will say the code ${v.code} at the gate. If someone doesn't know it, don't let them in.`;
-      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:way`, text: words, sms: words }), this.textShower(v, words)]);
+      const words = (home: string) => `${who} is on the way to ${home}. They will say the code ${v.code} at the gate. If someone doesn't know it, don't let them in.`;
+      await Promise.all([this.tellHost(p, { key: `site-visit:${v.id}:way`, text: words(theHome(p)), sms: words(theHome(p)) }), this.textShower(v, words(SHOWN))]);
     });
   }
 
@@ -207,14 +213,14 @@ export class VisitNoticesService {
     return this.quietly('Day before', async () => {
       const [p, who] = [await this.home(v.propertyId), await this.who(v.staffId)];
       const lets = await this.lets(v, p);
-      const words =
+      const words = (home: string) =>
         v.kind === 'listing'
           ? `Reminder: ${who} comes tomorrow, ${whenInLagos(v.startsAt!)}, to list your home. It takes about an hour. Have your ID, house papers, bank details and keys ready.`
-          : `${who} from TuCasa visits ${theHome(p)} tomorrow, ${whenInLagos(v.startsAt!)}. Have the keys to every room ready.`;
+          : `${who} from TuCasa visits ${home} tomorrow, ${whenInLagos(v.startsAt!)}. Have the keys to every room ready.`;
       const mine = `Tomorrow: ${this.spot(v, p)}, ${whenInLagos(v.startsAt!)}. ${this.place(p)}. ${lets.name ?? 'The landlord'} lets you in${lets.phone ? `, ${lets.phone}` : ''}.`;
       await Promise.all([
-        this.tellHost(p, { key: `site-visit:${v.id}:${v.startsAt!.getTime()}:tomorrow`, text: words, sms: words }),
-        this.textShower(v, words),
+        this.tellHost(p, { key: `site-visit:${v.id}:${v.startsAt!.getTime()}:tomorrow`, text: words(theHome(p)), sms: words(theHome(p)) }),
+        this.textShower(v, words(SHOWN)),
         this.tellStaff(await this.staff.person(v.staffId), 'Your visit tomorrow', mine, '/visits'),
       ]);
     });

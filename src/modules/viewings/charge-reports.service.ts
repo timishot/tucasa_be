@@ -215,7 +215,7 @@ export class ChargeReportsService {
       return { report: await m.save(ChargeReport, r), viewing: v };
     });
     void this.news.chargeReportDecided(viewing.id, confirmed, report.refundedKobo);
-    if (confirmed) void this.warnOwners(report.propertyId);
+    if (confirmed) void this.warnOwners(report.propertyId, viewing.hostPayout === HostPayout.REFUNDED);
     return { ok: true };
   }
 
@@ -234,11 +234,12 @@ export class ChargeReportsService {
     }
   }
 
-  private async warnOwners(propertyId: string) {
+  private async warnOwners(propertyId: string, feeBack: boolean) {
     try {
       await this.viewings.tellOwners(propertyId, 'A warning about money at inspections', [
         "We looked into a report that a tenant was asked for money at an inspection of your home, and we've confirmed it.",
         "Tenants only ever pay for inspections on TuCasa. Nobody at the home, including a caretaker or gateman, can ask them for money. If it happens again, we may take the home down.",
+        ...(feeBack ? ['That inspection fee went back to the tenant, so it is not in your payouts.'] : []),
       ]);
     } catch (err) {
       this.logger.error(`Could not warn the landlord of ${propertyId}: ${(err as Error).message}`);

@@ -21,22 +21,6 @@ export class AgentPermissionsDto {
 }
 
 /** Admin: make an existing account a TuCasa caretaker. */
-export class CreateTucasaAgentDto {
-  @ApiProperty({ example: 'ada@example.com' })
-  @IsEmail()
-  email: string;
-
-  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(32)
-  phoneNumber?: string;
-
-  @ApiPropertyOptional({ example: 'Lekki, Ajah' })
-  @IsOptional() @IsString() @MaxLength(200)
-  areas?: string;
-
-  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(2000)
-  bio?: string;
-}
-
 export class UpdateAgentDto {
   @ApiPropertyOptional({ enum: AgentStatus })
   @IsOptional() @IsEnum(AgentStatus)

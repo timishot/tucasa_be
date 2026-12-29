@@ -18,6 +18,9 @@ export const TENANT_ZONES = `ARRAY(SELECT DISTINCT p."zoneId" FROM "property" p 
 export const LANDLORD_ZONES = `ARRAY(SELECT DISTINCT p."zoneId" FROM "property" p WHERE p."landlordId" = l."id" AND p."zoneId" IS NOT NULL)`;
 
 export const LANDLORD_ZONES_OF_USER = `COALESCE((SELECT ${LANDLORD_ZONES} FROM "landlord" l WHERE l."userId" = u."id" LIMIT 1), '{}')`;
+/** Where an agent looks after homes. None yet: any staff may act. */
+const AGENT_ZONES = `ARRAY(SELECT DISTINCT p."zoneId" FROM "property" p JOIN "agent_assignment" s ON s."landlordId" = p."landlordId" AND s."status" = 'active' AND (s."propertyIds" IS NULL OR p."id" = ANY(s."propertyIds"))
+  WHERE s."agentId" = g."id" AND p."removedAt" IS NULL AND p."status"::text <> 'draft' AND p."zoneId" IS NOT NULL)`;
 const ZONE = `ARRAY_REMOVE(ARRAY[p."zoneId"], NULL) AS zones`;
 
 const FIND: Partial<Record<StaffItem, string>> = {
@@ -32,7 +35,7 @@ const FIND: Partial<Record<StaffItem, string>> = {
   allocation: `SELECT b."bookingReference" AS name, ${ZONE} FROM "payment_allocations" a JOIN "bookings" b ON b."id" = a."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE a."id" = $1`,
   user: `SELECT ${PERSON} AS name, ${TENANT_ZONES} || ${LANDLORD_ZONES_OF_USER} AS zones FROM "user" u WHERE u."id" = $1`,
   landlord: `SELECT ${PERSON} AS name, ${LANDLORD_ZONES} AS zones FROM "landlord" l JOIN "user" u ON u."id" = l."userId" WHERE l."id" = $1`,
-  agent: `SELECT ${PERSON} AS name, '{}'::text[] AS zones FROM "agent_profile" g JOIN "user" u ON u."id" = g."userId" WHERE g."id" = $1`,
+  agent: `SELECT ${PERSON} AS name, ${AGENT_ZONES} AS zones FROM "agent_profile" g JOIN "user" u ON u."id" = g."userId" WHERE g."id" = $1`,
   flag: `SELECT ${HOME}, ${ZONE} FROM "property_flags" f JOIN "property" p ON p."id" = f."propertyId" WHERE f."id" = $1`,
   agent_request: `SELECT ${PERSON} AS name, ${LANDLORD_ZONES} AS zones FROM "agent_request" r JOIN "landlord" l ON l."id" = r."landlordId" JOIN "user" u ON u."id" = l."userId" WHERE r."id" = $1`,
   assignment: `SELECT ${PERSON} AS name, ${LANDLORD_ZONES} AS zones FROM "agent_assignment" r JOIN "landlord" l ON l."id" = r."landlordId" JOIN "user" u ON u."id" = l."userId" WHERE r."id" = $1`,

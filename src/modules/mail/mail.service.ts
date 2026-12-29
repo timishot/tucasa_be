@@ -25,7 +25,8 @@ export class MailService {
       maxConnections: 5,
       maxMessages: 100,
       logger: true,
-      tls: { rejectUnauthorized: false }, // adjust if your provider needs it
+      // Never send a code or our own password over a connection that isn't encrypted.
+      requireTLS: !secure,
     });
 
     // verify transporter on startup and log result
@@ -106,7 +107,7 @@ export class MailService {
     await this.sendWithRetry({
       to,
       from,
-      subject: `${landlordName} invited you to be their agent on Tu Casa`,
+      subject: 'A landlord invited you to be their agent on Tu Casa',
       html,
     });
   }
@@ -183,7 +184,7 @@ export class MailService {
       'noreply@tucasa.me',
     );
     const html = `
-      <h4>Hello ${fullName},</h4>
+      <h4>Hello ${escapeHtml(fullName || 'there')},</h4>
       <p>We received a request to reset your password for your Tu Casa account.</p>
       <p>Click the link below to reset your password:</p>
       <p><a href="${resetUrl}">Reset Password</a></p>

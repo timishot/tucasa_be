@@ -26,6 +26,7 @@ export class SupportService {
     if (dto.website) return { received: true };
 
     const now = Date.now();
+    for (const [who, sent] of this.recent) if (now - sent[sent.length - 1] >= WINDOW_MS) this.recent.delete(who);
     const times = (this.recent.get(sender) ?? []).filter((t) => now - t < WINDOW_MS);
     if (times.length >= MAX_PER_WINDOW) {
       throw new HttpException('Too many messages. Try again in an hour, or call us.', HttpStatus.TOO_MANY_REQUESTS);

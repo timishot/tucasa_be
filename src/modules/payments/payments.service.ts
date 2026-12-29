@@ -45,7 +45,7 @@ import { takenDownHomes } from '@/modules/viewings/taken-down';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
 import { personName } from '@/common/utils/format';
 import { bankProblem } from '@/modules/payouts/bank-problem';
-import { inspectionEarnings } from '@/modules/payouts/inspection-earnings';
+import { inspectionEarnings, newestMoneyFirst } from '@/modules/payouts/inspection-earnings';
 import { payoutAvailableAt, shareStage } from '@/common/utils/working-days';
 import { Landlord } from '@entities/landlord/landlord.entity';
 import { approvalCovers, newBookingReference, RENTED_TO_ANOTHER } from '@/modules/booking/booking-rules';
@@ -1064,7 +1064,7 @@ export class PaymentsService {
       };
     });
     const inspections = (await inspectionEarnings(this.dataSource, userId)).map((e) => ({
-      id: `inspection:${e.viewing.id}`,
+      id: e.id,
       kind: 'inspection' as const,
       amountKobo: e.amountKobo,
       forCaution: false,
@@ -1072,22 +1072,22 @@ export class PaymentsService {
       currency: 'NGN',
       stage: e.stage,
       availableAt: null,
-      paidByTenantAt: e.viewing.startsAt,
+      paidByTenantAt: null,
       releasedAt: e.releasedAt,
       refundedAt: null,
       payoutFailure: e.failure,
       payoutFailedAt: e.failedAt,
       booking: {
-        id: e.viewing.bookingId,
+        id: e.id,
         bookingReference: null,
-        propertyId: e.viewing.propertyId,
-        propertyAddress: e.viewing.property?.address ?? null,
-        propertyListingType: e.viewing.property?.listingType ?? null,
-        propertyLga: e.viewing.property?.lga ?? null,
-        tenantName: personName(e.viewing.tenant),
+        propertyId: e.propertyId,
+        propertyAddress: e.property?.address ?? null,
+        propertyListingType: e.property?.listingType ?? null,
+        propertyLga: e.property?.lga ?? null,
+        tenantName: null,
       },
     }));
-    const all = [...items, ...inspections].sort((a, b) => Number(b.paidByTenantAt ?? 0) - Number(a.paidByTenantAt ?? 0));
+    const all = [...items, ...inspections].sort(newestMoneyFirst);
     const total = (stage: string) =>
       all.filter((i) => i.stage === stage).reduce((t, i) => t + i.amountKobo, 0);
     return {
