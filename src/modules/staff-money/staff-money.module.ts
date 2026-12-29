@@ -9,7 +9,7 @@ import { MinioModule } from '@/modules/minio/minio.module';
 import { NotificationsModule } from '@/modules/notifications/notifications.module';
 import { PaymentsModule } from '@/modules/payments/payments.module';
 import { StaffModule } from '@/modules/staff/staff.module';
-import { TwilioModule } from '@/modules/twilio/twilio.module';
+import { PayoutAccountsModule } from '@/modules/payout-accounts/payout-accounts.module';
 import { ViewingsModule } from '@/modules/viewings/viewings.module';
 import { BankChangesService } from './bank-changes.service';
 import { FeesService } from './fees.service';
@@ -22,7 +22,7 @@ import { StaffRefundsService } from './staff-refunds.service';
 
 /** Refunds, payouts, bank accounts, fees and removals, with a second person where TuCasa needs one. */
 @Module({
-  imports: [TypeOrmModule.forFeature([RefundCase, BankChange]), ApprovalsModule, StaffModule, PaymentsModule, BookingModule, ViewingsModule, NotificationsModule, MailModule, MinioModule, TwilioModule],
+  imports: [TypeOrmModule.forFeature([RefundCase, BankChange]), ApprovalsModule, StaffModule, PaymentsModule, BookingModule, ViewingsModule, NotificationsModule, MailModule, MinioModule, PayoutAccountsModule],
   controllers: [StaffMoneyController],
   providers: [MoneyGateService, RefundCasesService, StaffRefundsService, PayoutBatchesService, BankChangesService, FeesService, RemovalsService],
 })

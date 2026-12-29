@@ -1,7 +1,7 @@
-import { PayoutDetailsDto } from '@/common/dto/agent.dto';
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -29,16 +29,19 @@ import {
   LedgerAccountCode,
   Payout,
   PayoutStatus,
+  Refund,
 } from '@entities/payments';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
 import { Property, PropertyStatus } from '@entities/property/property.entity';
 import { RentalConditions } from '@entities/property/rental-conditions.entity';
 import { Users } from '@database/entities';
+import { accountWaitsUntil } from '@/modules/payouts/payout-holds';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { AgreementsService } from '@/modules/agreements/agreements.service';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
+import { takenDownHomes } from '@/modules/viewings/taken-down';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
 import { personName } from '@/common/utils/format';
 import { bankProblem } from '@/modules/payouts/bank-problem';
@@ -46,7 +49,7 @@ import { inspectionEarnings } from '@/modules/payouts/inspection-earnings';
 import { payoutAvailableAt, shareStage } from '@/common/utils/working-days';
 import { Landlord } from '@entities/landlord/landlord.entity';
 import { approvalCovers, newBookingReference, RENTED_TO_ANOTHER } from '@/modules/booking/booking-rules';
-import { nextStay, startOfDay } from '@/modules/booking/tenancy';
+import { monthsOf, nextStay, startOfDay, stayMonths } from '@/modules/booking/tenancy';
 import { Renewal } from '@entities/renewal/renewal.entity';
 import { feesTotal, homeFees } from './home-fees';
 import { mustAddUp } from './must-add-up';
@@ -57,7 +60,11 @@ import { RenewalNoticesService } from '@/modules/renewals/renewal-notices.servic
 export type ReversedAgentShare = { id: string; paidOut: boolean };
 
 /** Why money that reached Paystack didn't get the tenant the home. */
-export type NotWonCause = 'rented' | 'approval_ended' | 'duplicate' | 'refunded' | 'offer_changed';
+export type NotWonCause = 'rented' | 'approval_ended' | 'duplicate' | 'refunded' | 'offer_changed' | 'taken_down';
+
+/** Still waiting to be settled. A payment that got the home or was refunded is never written over. */
+const UNSETTLED = [PaymentStatus.PENDING, PaymentStatus.FAILED, PaymentStatus.REQUIRES_REVIEW];
+const LOOKING_INTO_IT = "You can't pay for this home right now. We're looking into it and will be in touch.";
 
 type Outcome = { won: boolean; reason?: string; cause?: NotWonCause };
 
@@ -122,8 +129,8 @@ export class PaymentsService {
     });
 
     if (!booking) throw new NotFoundException('Booking not found');
-    if (booking.property.landlord?.user?.banned)
-      throw new BadRequestException("You can't pay for this home right now. We're looking into it and will be in touch.");
+    if (booking.property.landlord?.user?.banned || (await takenDownHomes(this.dataSource.manager, [booking.propertyId])).size)
+      throw new BadRequestException(LOOKING_INTO_IT);
     if (booking.userId !== user.id)
       throw new ForbiddenException('You cannot pay for this booking');
     await this.identity.assertReady(user.id, 'pay');
@@ -183,16 +190,18 @@ export class PaymentsService {
     const breakdown = await this.calculateBookingBreakdown(booking);
     // Up to ₦5,000 (more in some areas) of what the tenant paid for viewings in the last 30 days
     // comes off TuCasa's service fee (never more than half of it).
-    const { creditKobo } = await this.viewings.creditFor(user.id, breakdown.commissionKobo, booking.propertyId);
-    breakdown.commissionKobo -= creditKobo;
-    breakdown.total -= creditKobo;
+    const credit = await this.viewings.creditFor(user.id, breakdown.commissionKobo, booking.propertyId);
+    breakdown.commissionKobo -= credit.creditKobo;
+    breakdown.total -= credit.creditKobo;
 
     // ── 6. Go back to a payment they started, unless the price has changed ──
     const existingPending = await this.paymentRepo.findOne({
       where: { bookingId: booking.id, status: PaymentStatus.PENDING },
       order: { createdAt: 'DESC' },
     });
-    if (existingPending?.authorizationUrl && Number(existingPending.amountKobo) === breakdown.total) {
+    if (existingPending?.authorizationUrl && Number(existingPending.amountKobo) === breakdown.total && Number(existingPending.creditKobo) === credit.creditKobo) {
+      // They may have started paying for another home with the same fees since.
+      await this.viewings.holdCredit(this.dataSource.manager, credit, existingPending.id);
       return {
         authorizationUrl: existingPending.authorizationUrl,
         reference: existingPending.reference,
@@ -203,7 +212,7 @@ export class PaymentsService {
     // An agent who accepted this booking earns their share of the rent,
     // paid out of the landlord's part. The tenant pays the same either way.
     const agentCut = await this.agents.agentCutForBooking(booking);
-    return this.startPayment(user, booking, breakdown, agentCut, null);
+    return this.startPayment(user, booking, breakdown, agentCut, null, credit);
   }
 
   /** Pays for another year. RenewalsService has checked that the offer still stands. */
@@ -213,6 +222,8 @@ export class PaymentsService {
     user: Users,
   ): Promise<{ authorizationUrl: string; reference: string }> {
     await this.identity.assertReady(user.id, 'pay');
+    const landlord = await this.dataSource.getRepository(Landlord).findOne({ where: { id: booking.property.landlordId }, relations: ['user'] });
+    if (landlord?.user?.banned) throw new BadRequestException(LOOKING_INTO_IT);
     const rentKobo = renewal.rent! * 100;
     const commissionKobo = Math.round(rentKobo * (await this.pricing.serviceFeeRate(booking.propertyId)));
     const total = rentKobo + commissionKobo;
@@ -261,6 +272,7 @@ export class PaymentsService {
     breakdown: Breakdown,
     agentCut: Awaited<ReturnType<AgentsService['agentCutForBooking']>>,
     renewalId: string | null,
+    credit: Awaited<ReturnType<ViewingsService['creditFor']>> = { creditKobo: 0, viewingIds: [] },
   ): Promise<{ authorizationUrl: string; reference: string }> {
     const totalKobo = breakdown.total;
     const agentKobo = agentCut
@@ -277,6 +289,7 @@ export class PaymentsService {
       tenantId: user.id,
       reference,
       amountKobo: totalKobo,
+      creditKobo: credit.creditKobo,
       currency: booking.property.currency || 'NGN',
       status: PaymentStatus.PENDING,
       channel: PaymentChannel.UNKNOWN,
@@ -321,7 +334,10 @@ export class PaymentsService {
       ],
     });
     mustAddUp(totalKobo, payment.allocations.map((a) => Number(a.amountKobo)));
-    await this.paymentRepo.save(payment);
+    await this.dataSource.transaction(async (em) => {
+      await em.save(payment);
+      await this.viewings.holdCredit(em, credit, payment.id);
+    });
 
     // ── 7. Call Paystack ───────────────────────────────────────
     try {
@@ -341,17 +357,15 @@ export class PaymentsService {
         },
       });
 
-      payment.authorizationUrl = init.authorizationUrl;
-      await this.paymentRepo.save(payment);
+      // Only the link: the payment may have been replaced while Paystack answered.
+      await this.paymentRepo.update(payment.id, { authorizationUrl: init.authorizationUrl });
 
       this.logger.log(
         `Payment ${reference} initialized for booking ${booking.bookingReference}`,
       );
       return { authorizationUrl: init.authorizationUrl, reference };
     } catch (err) {
-      payment.status = PaymentStatus.FAILED;
-      payment.failureReason = err.message;
-      await this.paymentRepo.save(payment);
+      await this.paymentRepo.update({ id: payment.id, status: PaymentStatus.PENDING }, { status: PaymentStatus.FAILED, failureReason: err.message });
       throw new BadRequestException('Failed to initialize payment');
     }
   }
@@ -412,26 +426,20 @@ export class PaymentsService {
 
     if (verifyResult.status !== 'success') {
       if (verifyResult.status === 'failed') {
-        payment.status = PaymentStatus.FAILED;
-        payment.failureReason = 'Paystack reported failure';
-        await this.paymentRepo.save(payment);
+        await this.paymentRepo.update({ id: payment.id, status: PaymentStatus.PENDING }, { status: PaymentStatus.FAILED, failureReason: 'Paystack reported failure' });
       }
       return { status: verifyResult.status, paymentId: payment.id, bookingId: payment.bookingId, renewalOf };
     }
 
     if (verifyResult.amountKobo !== Number(payment.amountKobo)) {
-      payment.status = PaymentStatus.REQUIRES_REVIEW;
-      payment.failureReason = `Amount mismatch: expected ${payment.amountKobo}, got ${verifyResult.amountKobo}`;
-      await this.paymentRepo.save(payment);
+      await this.toReview(payment.id, `Amount mismatch: expected ${payment.amountKobo}, got ${verifyResult.amountKobo}`);
       throw new BadRequestException(
         'Payment amount mismatch — flagged for review',
       );
     }
 
     if (verifyResult.currency !== payment.currency) {
-      payment.status = PaymentStatus.REQUIRES_REVIEW;
-      payment.failureReason = `Currency mismatch: expected ${payment.currency}, got ${verifyResult.currency}`;
-      await this.paymentRepo.save(payment);
+      await this.toReview(payment.id, `Currency mismatch: expected ${payment.currency}, got ${verifyResult.currency}`);
       throw new BadRequestException(
         'Payment currency mismatch — flagged for review',
       );
@@ -444,7 +452,7 @@ export class PaymentsService {
     /** The new year's booking. Only set by the call that made it. */
     let renewedAs: string | null = null;
 
-    await this.dataSource.transaction(async (manager) => {
+    const decide = async (manager: EntityManager) => {
       const found = await manager.findOne(Booking, {
         where: { id: payment.bookingId },
       });
@@ -472,6 +480,11 @@ export class PaymentsService {
       if (lockedPayment.status === PaymentStatus.SUCCESS) {
         outcome = { won: true };
         payment.bookingId = lockedPayment.bookingId;
+        return;
+      }
+      // Refunded while we asked Paystack, or a refund for it is on its way or being sorted out.
+      if (lockedPayment.status === PaymentStatus.REVERSED || (await manager.exists(Refund, { where: { paymentId: payment.id, forCaution: false } }))) {
+        outcome = { won: false, cause: 'refunded', reason: 'This payment was refunded' };
         return;
       }
 
@@ -518,6 +531,17 @@ export class PaymentsService {
         return;
       }
 
+      const landlord = await manager.findOne(Landlord, { where: { id: lockedProperty.landlordId }, relations: ['user'] });
+      if (landlord?.user?.banned || (await takenDownHomes(manager, [lockedProperty.id])).size) {
+        outcome = { won: false, cause: 'taken_down', reason: 'TuCasa had taken the home down when the tenant paid' };
+        return;
+      }
+
+      if (!(await this.viewings.spendCredit(manager, lockedPayment))) {
+        outcome = { won: false, cause: 'offer_changed', reason: 'An inspection fee taken off this payment had already gone back or been used' };
+        return;
+      }
+
       const allocations = await manager.find(PaymentAllocation, {
         where: { paymentId: lockedPayment.id },
       });
@@ -542,6 +566,7 @@ export class PaymentsService {
         status: BookingStatus.COMPLETED,
         confirmedAt: booking.confirmedAt || new Date(),
         completedAt: new Date(),
+        stayMonths: agreed?.months ?? stayMonths(lockedProperty),
         agreedRent: agreed ? Math.round(agreed.rentKobo / 100) : listed,
         paymentWindowExpiresAt: null,
         cancellationReason: null,
@@ -574,6 +599,17 @@ export class PaymentsService {
 
       await this.writeLedgerEntries(manager, lockedPayment);
       outcome = { won: true };
+    };
+    await this.dataSource.transaction(async (manager) => {
+      await decide(manager);
+      // Saved under the same lock, so a refund at this moment is never written over.
+      if (outcome.won || outcome.cause === 'refunded') return;
+      await manager.update(Payment, payment.id, {
+        status: PaymentStatus.REQUIRES_REVIEW,
+        paystackReference: verifyResult.transactionId,
+        paidAt: verifyResult.paidAt || new Date(),
+        failureReason: `${outcome.reason}. Refund required.`,
+      });
     });
 
     // ── WIN: return success ────────────────────────────────────
@@ -593,10 +629,7 @@ export class PaymentsService {
       try {
         const booking = await this.dataSource.getRepository(Booking).findOne({ where: { id: payment.bookingId } });
         if (booking) {
-          // Viewing fees counted against this service fee can't be used again,
-          // and everyone else's upcoming viewings close with a refund.
-          const { viewingIds } = await this.viewings.creditFor(payment.tenantId, Number.MAX_SAFE_INTEGER);
-          await this.viewings.markCreditUsed(viewingIds, payment.id);
+          // Everyone else's upcoming viewings close with a refund.
           await this.viewings.onRented(booking.propertyId, booking.id);
         }
       } catch (err) {
@@ -606,16 +639,13 @@ export class PaymentsService {
       return { status: 'success', paymentId: payment.id, bookingId: payment.bookingId };
     }
 
+    if (outcome.cause === 'refunded')
+      return { status: 'lost_race', cause: 'refunded', paymentId: payment.id, bookingId: payment.bookingId, renewalOf, reason: outcome.reason };
+
     // ── LOSE: payment succeeded at Paystack, needs refund ──────
     this.logger.warn(
       `Payment ${reference} not accepted — ${outcome.reason}. Waiting for an admin to refund it.`,
     );
-
-    payment.status = PaymentStatus.REQUIRES_REVIEW;
-    payment.paystackReference = verifyResult.transactionId;
-    payment.paidAt = verifyResult.paidAt || new Date();
-    payment.failureReason = `${outcome.reason}. Refund required.`;
-    await this.paymentRepo.save(payment);
 
     if (payment.renewalId) {
       void this.renewalNotices.paidTooLate(payment.renewalId, payment.id, Number(payment.amountKobo));
@@ -624,8 +654,9 @@ export class PaymentsService {
 
     // Close the request if it is still open. One that was already closed
     // keeps its own reason, and a paid one (a duplicate payment) stays paid.
+    // After a change of price the yes still stands, and they can pay again.
     const ended = outcome.cause === 'approval_ended';
-    await this.dataSource.getRepository(Booking).update(
+    if (outcome.cause !== 'offer_changed') await this.dataSource.getRepository(Booking).update(
       {
         id: payment.bookingId,
         status: In([BookingStatus.PENDING, BookingStatus.CONFIRMED]),
@@ -638,7 +669,7 @@ export class PaymentsService {
         : {
             status: BookingStatus.CANCELLED,
             cancelledAt: new Date(),
-            cancellationReason: RENTED_TO_ANOTHER,
+            cancellationReason: outcome.cause === 'taken_down' ? 'TuCasa took this home down.' : RENTED_TO_ANOTHER,
           },
     );
 
@@ -656,6 +687,10 @@ export class PaymentsService {
   // ═════════════════════════════════════════════════════════════
   // HELPERS
   // ═════════════════════════════════════════════════════════════
+
+  private async toReview(paymentId: string, why: string) {
+    await this.paymentRepo.update({ id: paymentId, status: In(UNSETTLED) }, { status: PaymentStatus.REQUIRES_REVIEW, failureReason: why });
+  }
 
   private markPaid(payment: Payment, paid: Awaited<ReturnType<PaystackService['verify']>>) {
     payment.status = PaymentStatus.SUCCESS;
@@ -692,8 +727,9 @@ export class PaymentsService {
     payment.allocations = allocations;
     if (this.rentIn(payment) !== renewal.rent! * 100) return lost('offer_changed', 'The rent offered changed before the tenant paid');
 
-    const agentUser = allocations.find((a) => a.type === AllocationType.AGENT_COMMISSION)?.agentId;
-    const next = nextStay({ moveInDate: booking.moveInDate, property });
+    const agentShare = allocations.find((a) => a.type === AllocationType.AGENT_COMMISSION);
+    const agentUser = agentShare?.agentId;
+    const next = nextStay({ moveInDate: booking.moveInDate, stayMonths: booking.stayMonths, property });
     const year = await manager.save(
       manager.create(Booking, {
         bookingReference: newBookingReference(),
@@ -706,6 +742,11 @@ export class PaymentsService {
         confirmedBy: (agentUser && (await this.agents.userOf(agentUser))) || undefined,
         completedAt: new Date(),
         agreedRent: renewal.rent,
+        stayMonths: monthsOf({ stayMonths: booking.stayMonths, property }),
+        agentCut:
+          agentShare?.agentId && agentShare.agentAssignmentId
+            ? { agentId: agentShare.agentId, assignmentId: agentShare.agentAssignmentId, commissionPct: Math.round((Number(agentShare.amountKobo) * 100) / renewal.rent!) / 100 }
+            : null,
         renewedFromId: booking.id,
       }),
     );
@@ -1054,7 +1095,7 @@ export class PaymentsService {
       pendingKobo: total('pending'),
       availableKobo: total('available'),
       paidKobo: total('paid'),
-      payoutDetails: this.payoutDetailsOf(landlord),
+      payoutDetails: { ...this.payoutDetailsOf(landlord), waitsUntil: await accountWaitsUntil(this.dataSource.manager, userId) },
       items: all,
     };
   }
@@ -1069,29 +1110,4 @@ export class PaymentsService {
     };
   }
 
-  /** Where TuCasa sends the signed-in landlord's rent. */
-  async updateLandlordPayoutDetails(userId: string, dto: PayoutDetailsDto) {
-    const repo = this.dataSource.getRepository(Landlord);
-    const landlord = await repo.findOne({ where: { userId } });
-    if (!landlord) throw new NotFoundException('Landlord profile not found');
-    const checked = dto.bankCode
-      ? await this.paystack
-          .verifyBankAccount(dto.accountNumber, dto.bankCode)
-          .catch((err) => {
-            throw new BadRequestException(
-              `We couldn't check that account with the bank: ${String(err.message).replace(/\.+$/, '')}. Check the number and bank.`,
-            );
-          })
-      : { bankName: dto.bankName!.trim(), bankCode: null, accountNumber: dto.accountNumber, accountName: dto.accountName!.trim() };
-    const changed =
-      landlord.payoutAccountNumber !== checked.accountNumber || landlord.payoutBankCode !== checked.bankCode;
-    landlord.payoutBankName = checked.bankName;
-    landlord.payoutBankCode = checked.bankCode;
-    landlord.payoutAccountNumber = checked.accountNumber;
-    landlord.payoutAccountName = checked.accountName;
-    // A new account needs a new Paystack recipient.
-    if (changed) landlord.payoutRecipientCode = null;
-    await repo.save(landlord);
-    return this.payoutDetailsOf(landlord);
-  }
 }

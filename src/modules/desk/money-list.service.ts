@@ -8,6 +8,7 @@ import { TENANT_CANCEL_HOURS } from '@/modules/refunds/cancellation-rules';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 import { StaffService } from '@/modules/staff/staff.service';
 import type { LedgerDto, PaymentsDto, PayoutsDto } from './desk.dto';
+import { FINANCE_CAN_SEND, holdSql } from '@/modules/payouts/payout-holds';
 import { csv, day, during, Filter, homeAs, months, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 
@@ -34,8 +35,8 @@ const OWED = `(
    WHERE v."hostPayout"::text IN ('due', 'held', 'paid') AND v."hostShareKobo" > 0
 ) o`;
 const PAYOUTS = `FROM ${OWED} LEFT JOIN "bookings" b ON b."id" = o."bookingId" JOIN "property" p ON p."id" = o."propertyId" JOIN "user" u ON u."id" = o."userId"`;
-const HELD = `o."try" = 'HELD' OR EXISTS (SELECT 1 FROM "refund_cases" c WHERE c."bookingId" = o."bookingId" AND o."kind" <> 'inspection' AND c."status" IN ('to_decide', 'waiting'))
-  OR EXISTS (SELECT 1 FROM "bank_changes" c WHERE c."userId" = o."userId" AND c."status" = 'waiting')`;
+const HOLD = holdSql(`(CASE WHEN o."kind" <> 'inspection' THEN o."bookingId" END)`, 'o."userId"', `(CASE WHEN o."kind" = 'inspection' THEN o."id" END)`);
+const HELD = `(o."try" = 'HELD' OR (${HOLD}) IS NOT NULL)`;
 const PAYOUT_STEP = `CASE WHEN o."back" THEN 'back' WHEN o."gone" THEN 'gone' WHEN NOT o."open" THEN 'sent' WHEN o."try" = 'PROCESSING' THEN 'sending' WHEN ${HELD} THEN 'held' WHEN o."try" IN ('FAILED', 'REVERSED') THEN 'failed'
   WHEN o."dueAt" > now() THEN 'later' ELSE 'due' END`;
 const PAYOUT_TAB: Record<NonNullable<PayoutsDto['tab']>, string[]> = { due: ['due', 'later', 'sending'], sent: ['sent'], failed: ['failed'], held: ['held'], back: ['back'] };
@@ -188,7 +189,7 @@ export class MoneyListService {
   private payoutRows(f: Filter, page: string, newest: boolean) {
     return this.ds
       .query(
-        `SELECT o."id", o."kind", o."type", o."amountKobo", o."dueAt", o."sentAt", o."bankName", RIGHT(o."account", 4) AS "last4", o."account" IS NOT NULL AS "hasBank", o."failureReason", ${PAYOUT_STEP} AS "step",
+        `SELECT o."id", o."kind", o."type", o."amountKobo", o."dueAt", o."sentAt", o."bankName", RIGHT(o."account", 4) AS "last4", o."account" IS NOT NULL AS "hasBank", o."failureReason", ${PAYOUT_STEP} AS "step", CASE WHEN o."open" THEN COALESCE(${HOLD}, CASE WHEN o."try" = 'HELD' THEN 'inspection' END) END AS "hold",
                 o."userId", ${personAs('u')} AS "name", b."id" AS "bookingId", b."bookingReference" AS "bookingReference", ${homeAs()} AS "home"
            ${PAYOUTS} ${f.sql} ORDER BY ${newest ? `o."sentAt" DESC NULLS LAST` : `o."dueAt" ASC NULLS LAST`}, o."id" ${page}`,
         f.args,

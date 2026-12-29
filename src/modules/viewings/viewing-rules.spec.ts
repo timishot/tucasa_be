@@ -56,8 +56,8 @@ describe('viewing rules', () => {
   });
 
   it('makes 4-digit codes', () => {
-    expect(newCheckinCode(() => 0.0042)).toBe('0042');
-    expect(newCheckinCode(() => 0.7305)).toBe('7305');
+    expect(newCheckinCode(42)).toBe('0042');
+    expect(newCheckinCode(7305)).toBe('7305');
   });
 
   it('takes off the smallest of paid, ₦5,000 and half the fee', () => {

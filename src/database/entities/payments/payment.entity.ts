@@ -53,6 +53,10 @@ export class Payment {
   @JoinColumn({ name: 'bookingId' })
   booking: Booking;
 
+  /** Inspection fees taken off this payment, checked again when it goes through. */
+  @Column({ type: 'bigint', default: 0, transformer: { to: (v?: number) => v, from: (v: string | null) => Number(v ?? 0) } })
+  creditKobo: number;
+
   /** Pays for another year. It stays on the ending year's booking until it goes through, then moves to the new one. */
   @Column({ type: 'uuid', nullable: true })
   renewalId: string | null;

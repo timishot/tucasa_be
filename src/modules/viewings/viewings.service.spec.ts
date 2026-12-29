@@ -1,8 +1,9 @@
 import { ViewingsService } from './viewings.service';
 import { HostPayout, ViewingStatus } from '@entities/viewing/viewing.entity';
+import { PaymentStatus } from '@entities/payments';
 
 // Ada picked a ₦2,000 inspection time and opened the Paystack page.
-function make(viewing: any = {}) {
+function make(viewing: any = {}, rent: any = null) {
   const v: any = {
     id: 'v-1',
     propertyId: 'p-1',
@@ -13,15 +14,24 @@ function make(viewing: any = {}) {
     paystackTransactionId: null,
     paidAt: null,
     refundedAt: null,
+    creditUsedByPaymentId: null,
+    hostPayout: HostPayout.NONE,
+    wrongCodes: 0,
+    checkinCode: '4821',
     ...viewing,
   };
   const isNull = (x: any) => x?.type === 'isNull' || x?._type === 'isNull';
   const viewings: any = {
     findOne: async () => ({ ...v }),
-    find: async ({ where }: any) => (where.status.value.includes(v.status) ? [{ ...v }] : []),
+    find: async ({ where }: any) => (Object.entries(where).every(([k, want]: any) => k === 'propertyId' || k === 'bookingId' || [want?.value ?? want].flat().includes(v[k])) ? [{ ...v }] : []),
+    increment: jest.fn(async (where: any, column: string) => {
+      const hit = v.status === where.status && v.wrongCodes < where.wrongCodes.value;
+      if (hit) v[column]++;
+      return { affected: hit ? 1 : 0 };
+    }),
     findOneOrFail: async () => ({ ...v }),
     update: jest.fn(async (where: any, set: any) => {
-      const hit = Object.entries(where).every(([k, want]) => (isNull(want) ? v[k] === null : v[k] === want));
+      const hit = Object.entries(where).every(([k, want]) => (isNull(want) ? v[k] === null : Array.isArray((want as any)?.value) ? (want as any).value.includes(v[k]) : v[k] === want));
       if (hit) Object.assign(v, set);
       return { affected: hit ? 1 : 0 };
     }),
@@ -30,10 +40,11 @@ function make(viewing: any = {}) {
     verify: jest.fn(async () => ({ status: 'success', amountKobo: 200_000, transactionId: '77', paidAt: new Date() })),
     refund: jest.fn(async () => ({ refundId: 'r-1' })),
   };
-  const news: any = { inspectionFeeBack: jest.fn(), newInspectionRequest: jest.fn() };
+  const news: any = { inspectionFeeBack: jest.fn(), newInspectionRequest: jest.fn(), inspectionCancelledByHost: jest.fn() };
+  const payments: any = { findOne: async () => rent, manager: { exists: async () => !!rent?.kept } };
   const missed: any = { record: jest.fn(async () => undefined), recordDecided: jest.fn(async () => undefined) };
   const svc = new ViewingsService(
-    viewings, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, paystack, {} as any, {} as any, {} as any, news, missed,
+    viewings, {} as any, {} as any, {} as any, {} as any, {} as any, payments, {} as any, paystack, {} as any, {} as any, {} as any, news, missed,
   );
   jest.spyOn(svc as any, 'checkFlag').mockResolvedValue(undefined);
   jest.spyOn(svc as any, 'notify').mockResolvedValue(undefined);
@@ -145,5 +156,73 @@ describe("When the landlord didn't come", () => {
     const { svc, paystack } = make({ ...booked, startsAt: ago(60), creditUsedByPaymentId: 'pay-1' });
     await svc.hostDidntCome(ada, 'v-1');
     expect(paystack.refund).not.toHaveBeenCalled();
+  });
+});
+
+describe('An inspection fee already taken off a rent payment', () => {
+  const tunde: any = { id: 'u-1', role: 'landlord' };
+  const spent = { status: ViewingStatus.CONFIRMED, hostUserId: 'u-1', paidAt: new Date(), paystackTransactionId: '77', creditUsedByPaymentId: 'pay-1' };
+  const paid = { id: 'pay-1', status: PaymentStatus.SUCCESS };
+
+  it('is not sent back when the host cancels, TuCasa closes it or the home is kept down', async () => {
+    const host = make(spent, paid);
+    await host.svc.hostCancel(tunde, 'v-1');
+    const closed = make(spent, paid);
+    await closed.svc.cancelForBooking('b-1', 'landlord');
+    const held = make({ ...spent, status: ViewingStatus.DONE, hostPayout: HostPayout.HELD }, paid);
+    await (held.svc as any).giveHeldFeesBack({ propertyId: 'p-1', settledCount: 0, settledKobo: 0 });
+    for (const t of [host, closed, held]) {
+      expect(t.paystack.refund).not.toHaveBeenCalled();
+      expect(t.v.refundedAt).toBeNull();
+    }
+    expect(host.v.status).toBe(ViewingStatus.CANCELLED);
+  });
+
+  it('is sent back once the whole rent payment was, unless TuCasa kept its fee', async () => {
+    const whole = make(spent, { ...paid, status: PaymentStatus.REVERSED });
+    await whole.svc.hostCancel(tunde, 'v-1');
+    expect(whole.paystack.refund).toHaveBeenCalledTimes(1);
+    const kept = make(spent, { ...paid, status: PaymentStatus.REVERSED, kept: true });
+    await kept.svc.hostCancel(tunde, 'v-1');
+    expect(kept.paystack.refund).not.toHaveBeenCalled();
+  });
+
+  it('goes back once however many times cancel is pressed', async () => {
+    const t = make({ ...spent, creditUsedByPaymentId: null });
+    await Promise.allSettled([t.svc.hostCancel(tunde, 'v-1'), t.svc.hostCancel(tunde, 'v-1')]);
+    expect(t.paystack.refund).toHaveBeenCalledTimes(1);
+  });
+
+  it('no longer covers a rent payment once it has gone back', async () => {
+    const { svc } = make();
+    const em = (rows: any[]) => ({ find: async () => rows, update: jest.fn() }) as any;
+    const payment = { id: 'pay-1', creditKobo: 200_000 };
+    expect(await svc.spendCredit(em([]), payment)).toBe(false);
+    const ok = em([{ id: 'v-1', feeKobo: 200_000 }]);
+    expect(await svc.spendCredit(ok, payment)).toBe(true);
+    expect(ok.update).toHaveBeenCalledTimes(1);
+    expect(await svc.spendCredit(em([]), { id: 'pay-2', creditKobo: 0 })).toBe(true);
+  });
+});
+
+describe('Typing the check-in code', () => {
+  const tunde: any = { id: 'u-1', role: 'landlord' };
+  const now = { status: ViewingStatus.CONFIRMED, hostUserId: 'u-1', startsAt: new Date(), paidAt: new Date() };
+
+  it('stops after 5 wrong ones, even all at once, and then the right one too', async () => {
+    const { svc, v } = make(now);
+    jest.spyOn(svc as any, 'openFlag').mockResolvedValue(null);
+    const tries = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => svc.checkIn(tunde, 'v-1', { code: String(i).padStart(4, '0') })));
+    const codes = tries.map((r: any) => r.reason.getResponse().code);
+    expect(codes.filter((c) => c === 'WRONG_CODE')).toHaveLength(5);
+    await expect(svc.checkIn(tunde, 'v-1', { code: '4821' })).rejects.toThrow('too many wrong codes');
+    expect(v.status).toBe(ViewingStatus.CONFIRMED);
+  });
+
+  it('checks them in and the host earns the fee', async () => {
+    const { svc, v } = make(now);
+    jest.spyOn(svc as any, 'openFlag').mockResolvedValue(null);
+    await svc.checkIn(tunde, 'v-1', { code: '4821' });
+    expect(v).toMatchObject({ status: ViewingStatus.DONE, hostPayout: HostPayout.DUE });
   });
 });

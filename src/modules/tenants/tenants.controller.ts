@@ -131,7 +131,7 @@ export class TenantsController {
     const today = todayInLagos();
 
     const fromBookings = wholeStays(booked.filter((b) => paidIds.has(b.id))).map((years) => {
-      const stayFor = (b: Booking) => stayOf({ moveInDate: b.moveInDate, property: byId.get(b.propertyId) });
+      const stayFor = (b: Booking) => stayOf({ ...b, property: byId.get(b.propertyId) });
       const last = years[years.length - 1];
       const now = years.find((b) => stayFor(b).to >= today) ?? last;
       const { from } = stayFor(years[0]);

@@ -181,7 +181,7 @@ export class PayoutBatchesService {
     const [row] = await this.ds.query(`SELECT "amountKobo" FROM "payment_allocations" WHERE "id" = $1`, [allocationId]);
     if (row && Number(row.amountKobo) + (await this.payouts.sentAloneToday()) > PAYOUT_BATCH_LIMIT_KOBO)
       throw new BadRequestException({ code: 'NEEDS_BATCH', message: `That takes today over ${naira(PAYOUT_BATCH_LIMIT_KOBO)}. Send it with the rest of today's payouts so a Super admin can approve them.` });
-    return this.payouts.send(allocationId, me.userId);
+    return this.payouts.send(allocationId, me.userId, me.userId, true);
   }
 
   @Cron('0 9 * * 1-5', { timeZone: 'Africa/Lagos' })

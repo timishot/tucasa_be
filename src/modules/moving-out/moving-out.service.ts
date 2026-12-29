@@ -333,7 +333,7 @@ export class MovingOutService {
       .createQueryBuilder('b')
       .innerJoinAndSelect('b.property', 'p')
       .where('b.status IN (:...lived)', { lived: [BookingStatus.COMPLETED, BookingStatus.EXPIRED] })
-      .andWhere(`(b."moveInDate" + make_interval(months => COALESCE(NULLIF(p.period, 0), 12)))::date - 1 BETWEEN :today::date - 30 AND :today::date - 1`, { today })
+      .andWhere(`(b."moveInDate" + make_interval(months => COALESCE(b."stayMonths", NULLIF(p.period, 0), 12)))::date - 1 BETWEEN :today::date - 30 AND :today::date - 1`, { today })
       .andWhere(`NOT EXISTS (SELECT 1 FROM move_outs m WHERE m."bookingId" = b.id)`)
       .andWhere(`NOT EXISTS (SELECT 1 FROM bookings n WHERE n."renewedFromId" = b.id AND n.status IN (:...lived))`)
       .getMany();

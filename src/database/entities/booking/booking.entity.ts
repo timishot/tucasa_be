@@ -161,6 +161,13 @@ export interface AskedDocument {
   byName: string | null;
 }
 
+export interface AgentCut {
+  agentId: string;
+  assignmentId: string;
+  /** Percent of the rent. */
+  commissionPct: number;
+}
+
 @Entity('bookings')
 @Index(['userId'])
 @Index(['propertyId'])
@@ -256,6 +263,14 @@ export class Booking {
   /** Naira for this paid year, kept from the day they paid. Empty on older bookings: the home's price then. */
   @Column({ type: 'int', nullable: true })
   agreedRent: number | null;
+
+  /** How long this paid stay is, kept from the day they paid. Empty until then. */
+  @Column({ type: 'int', nullable: true })
+  stayMonths: number | null;
+
+  /** The agent who said yes and their share then, so later changes don't touch it. Empty when no agent earns. */
+  @Column({ type: 'jsonb', nullable: true })
+  agentCut: AgentCut | null;
 
   /** Another year in the same home: the booking for the year before. */
   @Column({ type: 'uuid', nullable: true })

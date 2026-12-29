@@ -22,7 +22,6 @@ import {
   AgentBookingsQueryDto,
   CommissionListQueryDto,
   MarkCommissionPaidDto,
-  PayoutDetailsDto,
   ApplyAgentDto,
   AssignmentListQueryDto,
   AssignRequestDto,
@@ -103,13 +102,6 @@ export class AgentsController {
   @ApiOperation({ summary: "The signed-in agent's commission: owed, paid, payout details" })
   myEarnings(@CurrentUser() user: Users) {
     return this.agents.myEarnings(user.id);
-  }
-
-  @Put('me/payout-details')
-  @Roles([ROLE.AGENT])
-  @ApiOperation({ summary: 'Where TuCasa should send your commission' })
-  payoutDetails(@Body() dto: PayoutDetailsDto, @CurrentUser() user: Users) {
-    return this.agents.updateMyPayoutDetails(user.id, dto);
   }
 
   @Get('me')

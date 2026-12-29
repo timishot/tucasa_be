@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, IsNull, Not } from 'typeorm';
 import { Users } from '@database/entities';
 import { Landlord } from '@entities/landlord/landlord.entity';
@@ -15,7 +15,8 @@ import { allAnswered } from '@/modules/living/living-rules';
 import { theHome } from '@/modules/notifications/notification-words';
 import { ListForMeService } from '@/modules/properties/list-for-me.service';
 import { ListingFlowService } from '@/modules/properties/listing-flow.service';
-import { PaystackService } from '@/modules/providers/paystack/paystack.service';
+import { PayoutAccountsService } from '@/modules/payout-accounts/payout-accounts.service';
+import { PaystackService, STAFF_LOOKUPS_A_DAY } from '@/modules/providers/paystack/paystack.service';
 import { StaffService } from '@/modules/staff/staff.service';
 import { nameMatches } from '@/modules/staff-money/bank-changes.service';
 import { TwilioService } from '@/modules/twilio/twilio.service';
@@ -37,6 +38,7 @@ export class ListingVisitService {
     private readonly photos: PrivatePhotosService,
     private readonly texts: TwilioService,
     private readonly mail: MailService,
+    private readonly accounts: PayoutAccountsService,
   ) {}
 
   private visits = () => this.ds.getRepository(SiteVisit);
@@ -75,6 +77,7 @@ export class ListingVisitService {
         photoAt: id_?.personPhotoAt ?? null,
       },
       bank: landlord.payoutAccountNumber ? { bankName: landlord.payoutBankName, last4: landlord.payoutAccountNumber.slice(-4), accountName: landlord.payoutAccountName, matches: nameMatches(name, landlord.payoutAccountName ?? '') } : null,
+      bankWaiting: landlord.payoutAccountNumber ? null : await this.accounts.openAtVisit(landlord.userId),
       home: { id: home.id, status: home.status, name: theHome(home), address: home.address, price: Number(home.price) || 0, photos: home.media?.imageUrls?.length ?? 0, hasPin: home.latitude != null && home.longitude != null },
       missing: this.missing(home),
       sentAt: home.filledAt,
@@ -109,21 +112,33 @@ export class ListingVisitService {
     return this.view(user, id);
   }
 
-  /** Where they're paid. Only for someone who has no account yet: changing one takes a code and a second look. */
+  /** Where they're paid. Only for someone who has no account yet, and nothing is saved until they read us the code we send them. */
   async bank(user: Users, id: string, dto: VisitBankDto) {
     const { me, home } = await this.mine(user, id);
     const landlord = home.landlord;
     if (landlord.payoutAccountNumber) throw new ConflictException('They already have an account. They can change it from their own page, or Support can help.');
-    const bank = await this.paystack.verifyBankAccount(dto.accountNumber, dto.bankCode).catch(() => {
+    const bank = await this.paystack.verifyBankAccount(dto.accountNumber, dto.bankCode, user.id, STAFF_LOOKUPS_A_DAY).catch((err) => {
+      if (err instanceof HttpException) throw err;
       throw new BadRequestException("We couldn't find that account. Check the number and the bank.");
     });
     if (!nameMatches(personName(landlord.user), bank.accountName)) throw new BadRequestException({ code: 'NAME_DIFFERENT', message: `This account is in the name of ${bank.accountName}. It has to be in their own name.` });
-    await this.ds.getRepository(Landlord).update(
-      { id: landlord.id, payoutAccountNumber: IsNull() },
-      { payoutBankName: bank.bankName, payoutBankCode: bank.bankCode, payoutAccountNumber: bank.accountNumber, payoutAccountName: bank.accountName, payoutRecipientCode: null! },
-    );
+    await this.accounts.askAtVisit(landlord.userId, bank, me.userId);
+    return this.view(user, id);
+  }
+
+  /** The landlord didn't get the code. */
+  async bankCode(user: Users, id: string) {
+    const { home } = await this.mine(user, id);
+    await this.accounts.againAtVisit(home.landlord.userId);
+    return this.view(user, id);
+  }
+
+  /** The landlord read us the code, so the account is theirs. */
+  async bankConfirm(user: Users, id: string, code: string) {
+    const { me, home } = await this.mine(user, id);
+    const landlord = home.landlord;
+    await this.accounts.confirmAtVisit(landlord.userId, code);
     await this.staff.log(me, { did: `Added ${personName(landlord.user)}'s bank account at the visit`, itemType: 'landlord', itemId: landlord.id, item: personName(landlord.user), zoneId: home.zoneId });
-    if (landlord.user?.email) void this.mail.sendAgentNotice(landlord.user.email, 'We added your bank account', [`We'll pay you to ${bank.bankName}, account ending ${bank.accountNumber.slice(-4)}.`, "If this isn't right, tell us straight away."]).catch(() => undefined);
     return this.view(user, id);
   }
 

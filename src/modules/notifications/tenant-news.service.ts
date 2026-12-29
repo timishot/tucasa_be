@@ -154,6 +154,10 @@ export class TenantNewsService {
           ? `You paid for ${home} twice.`
           : cause === 'approval_ended'
             ? `Your payment for ${home} came after your time to pay ended.`
+            : cause === 'taken_down'
+              ? `We've taken ${home} down while we look into it, so you can't rent it right now.`
+              : cause === 'offer_changed'
+                ? `The price for ${home} changed before you paid. Your approval still stands, so you can pay again from your booking.`
             : `Someone else paid for ${home} just before you.`;
       return {
         key: `pay-back:${b.id}`,

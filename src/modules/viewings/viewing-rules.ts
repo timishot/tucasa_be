@@ -1,3 +1,4 @@
+import { randomInt } from 'crypto';
 // modules/viewings/viewing-rules.ts
 /**
  * TuCasa's viewing (inspection) rules as plain functions, so they can be
@@ -99,8 +100,8 @@ export function checkinWindow(startsAt: Date, now: Date): CheckinWindow {
 }
 
 /** A fresh 4-digit check-in code. `rand` is injectable for tests. */
-export function newCheckinCode(rand: () => number = Math.random): string {
-  return String(Math.floor(rand() * 10_000)).padStart(4, '0');
+export function newCheckinCode(n = randomInt(10_000)): string {
+  return String(n).padStart(4, '0');
 }
 
 /**

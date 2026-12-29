@@ -184,9 +184,16 @@
 //   }
 // }
 
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { RequestCounts } from '@/lib/request-counts';
 import { PAYSTACK_CLIENT } from './paystack.provider';
+
+const DAY = 86_400_000;
+/** The website checks an account as it's typed and again when it's saved. */
+const LOOKUPS_A_DAY = 20;
+/** Staff check them for other people all day. */
+export const STAFF_LOOKUPS_A_DAY = 100;
 
 export interface PaystackInitResponse {
   authorizationUrl: string;
@@ -397,8 +404,20 @@ export class PaystackService {
     return { accountName: data.account_name };
   }
 
-  /** Check a bank account with the bank and return the details to save. */
-  async verifyBankAccount(accountNumber: string, bankCode: string) {
+  private readonly lookups = new RequestCounts();
+
+  /** Each one tells someone the name on an account, so nobody gets to go through a list of them. */
+  private async countLookup(by: string, most: number) {
+    const now = Date.now();
+    const had = await this.lookups.get(by);
+    const today = had && now - had.lastRequest < DAY ? had : { key: by, count: 0, lastRequest: now };
+    if (today.count >= most) throw new HttpException("You've checked a lot of bank accounts today. Try again tomorrow.", HttpStatus.TOO_MANY_REQUESTS);
+    await this.lookups.set(by, { ...today, count: today.count + 1 });
+  }
+
+  /** Check a bank account with the bank and return the details to save. `by` is whoever asked. */
+  async verifyBankAccount(accountNumber: string, bankCode: string, by: string, mostADay = LOOKUPS_A_DAY) {
+    await this.countLookup(by, mostADay);
     const bank = (await this.listBanks()).find((b) => b.code === bankCode);
     if (!bank) throw new PaystackApiError('Pick your bank from the list', 400);
     const { accountName } = await this.resolveAccount(accountNumber, bankCode);

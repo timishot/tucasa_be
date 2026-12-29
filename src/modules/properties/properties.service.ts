@@ -216,6 +216,9 @@ export class PropertiesService {
       dto = rest;
       property.newPin = { ...newPin, ...(nearby && { nearby }) };
     }
+    // What a tenant agreed to or paid for keeps its length.
+    if (dto.period != null && dto.period !== property.period && (await this.propertyRepo.manager.exists(Booking, { where: { propertyId: id, status: In([BookingStatus.CONFIRMED, BookingStatus.COMPLETED]) } })))
+      throw new BadRequestException({ code: 'HOME_TAKEN', message: "Someone is renting this home or about to pay for it, so you can't change how long it's let for." });
     const was = Number(property.price);
     const { living, ...rest } = dto;
     // Fields that weren't sent are undefined here. Copying those would blank them in the reply.

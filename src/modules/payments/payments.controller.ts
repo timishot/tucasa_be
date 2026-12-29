@@ -1,13 +1,12 @@
 import { AnyStaff, StaffCan } from '@/modules/staff/staff-can';
-import { PaystackService } from '@/modules/providers/paystack/paystack.service';
-import { PayoutDetailsDto } from '@/common/dto/agent.dto';
+import { PaystackService, STAFF_LOOKUPS_A_DAY } from '@/modules/providers/paystack/paystack.service';
 import {
   BadRequestException,
   Body,
   Controller,
+  HttpException,
   Get,
   Post,
-  Put,
   Query,
   HttpCode,
   HttpStatus,
@@ -69,32 +68,13 @@ export class PaymentsController {
   @StaffCan(['money', 'home_checks', 'support', 'settings'])
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @ApiOperation({ summary: 'The name on a bank account, checked with the bank' })
-  async resolveAccount(@Query('accountNumber') accountNumber: string, @Query('bankCode') bankCode: string) {
+  async resolveAccount(@CurrentUser() user: Users, @Query('accountNumber') accountNumber: string, @Query('bankCode') bankCode: string) {
     if (!/^\d{10}$/.test(accountNumber ?? '') || !bankCode) {
       throw new BadRequestException('Give a 10-digit account number and a bank');
     }
-    return this.paystack.verifyBankAccount(accountNumber, bankCode).catch((err) => {
+    return this.paystack.verifyBankAccount(accountNumber, bankCode, user.id, user.role === ROLE.ADMIN ? STAFF_LOOKUPS_A_DAY : undefined).catch((err) => {
+      if (err instanceof HttpException) throw err;
       throw new BadRequestException(`We couldn't find that account: ${err.message}`);
     });
-  }
-
-  @Put('landlord/payout-details')
-  @Roles([ROLE.LANDLORD])
-  @ApiOperation({ summary: 'Set the bank account TuCasa sends the landlord\'s rent to' })
-  async landlordPayoutDetails(@CurrentUser() user: Users, @Body() dto: PayoutDetailsDto) {
-    return this.paymentsService.updateLandlordPayoutDetails(user.id, dto);
-  }
-
-  @Get('verify')
-  @Roles([ROLE.TENANT])
-  @ApiOperation({ summary: 'Verify a payment after Paystack redirect' })
-  async verify(@Query('reference') reference: string) {
-    if (!reference) {
-      throw new BadRequestException('reference query param required');
-    }
-    return this.paymentsService.verifyAndConfirm(
-      reference,
-      PaymentEventSource.CALLBACK,
-    );
   }
 }

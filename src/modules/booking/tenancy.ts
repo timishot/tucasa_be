@@ -39,9 +39,12 @@ export function stayFrom(from: Date | string, months: number): Stay {
   return { from: start, to: addDays(addMonths(start, months), -1) };
 }
 
-type Dated = Pick<Booking, 'moveInDate'> & { property?: { period?: number | string | null } | null };
+/** A paid stay keeps its own length; before that it's whatever the home is let for. */
+export const monthsOf = (b: { stayMonths?: number | null; property?: { period?: number | string | null } | null }): number => b.stayMonths || stayMonths(b.property);
 
-export const stayOf = (b: Dated): Stay => stayFrom(b.moveInDate, stayMonths(b.property));
+type Dated = Pick<Booking, 'moveInDate'> & { stayMonths?: number | null; property?: { period?: number | string | null } | null };
+
+export const stayOf = (b: Dated): Stay => stayFrom(b.moveInDate, monthsOf(b));
 
 /** The year after this one. */
-export const nextStay = (b: Dated): Stay => stayFrom(addDays(stayOf(b).to, 1), stayMonths(b.property));
+export const nextStay = (b: Dated): Stay => stayFrom(addDays(stayOf(b).to, 1), monthsOf(b));

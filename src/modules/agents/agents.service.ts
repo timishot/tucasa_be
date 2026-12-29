@@ -1,16 +1,16 @@
 // modules/agents/agents.service.ts
-import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { Payout, PayoutStatus } from '@entities/payments';
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, Repository } from 'typeorm';
+import { DataSource, In, IsNull, MoreThan, Repository } from 'typeorm';
 import { Users } from '@database/entities';
 import { Role } from '@/common/enums/role.enum';
 import { Landlord } from '@entities/landlord/landlord.entity';
@@ -49,7 +49,6 @@ import {
   ApplyAgentDto,
   AssignmentListQueryDto,
   MarkCommissionPaidDto,
-  PayoutDetailsDto,
   CreateAgentRequestDto,
   CreateAssignmentDto,
   CreateTucasaAgentDto,
@@ -60,11 +59,14 @@ import {
 import { DocumentsService } from '@/modules/minio/documents.service';
 import { MailService } from '@/modules/mail/mail.service';
 import { longDay } from '@/modules/agreements/agreement-text';
-import { theHome } from '@/modules/notifications/notification-words';
+import { theHome, whenInLagos } from '@/modules/notifications/notification-words';
+import { Viewing, ViewingStatus } from '@entities/viewing/viewing.entity';
 import { shareStage } from '@/common/utils/working-days';
 import { bankProblem } from '@/modules/payouts/bank-problem';
+import { accountWaitsUntil } from '@/modules/payouts/payout-holds';
 import { inspectionEarnings } from '@/modules/payouts/inspection-earnings';
 import { takenDownHomes } from '@/modules/viewings/taken-down';
+import { agentCutAt, type Accepted } from './agent-cut';
 import { getAllowedOrigins } from '@/config/origins.config';
 
 /** User fields safe to show other parties (no auth or ban details). */
@@ -111,7 +113,6 @@ export class AgentsService {
     private readonly allocationRepo: Repository<PaymentAllocation>,
     private readonly dataSource: DataSource,
     private readonly mail: MailService,
-    private readonly paystack: PaystackService,
     private readonly documents: DocumentsService,
   ) {}
 
@@ -361,6 +362,7 @@ export class AgentsService {
     await this.assignmentRepo.save(a);
     if (wasActive) {
       await this.handBackDrafts(a);
+      await this.moveVisits(a);
       void this.notifyEnded(id);
     }
     return this.getAssignment(id);
@@ -644,7 +646,7 @@ export class AgentsService {
     if (a.status === AssignmentStatus.ENDED) {
       throw new BadRequestException('This agent no longer works for you');
     }
-    const before = { listings: !!a.permissions?.listings, checks: a.checksListings };
+    const before = { listings: !!a.permissions?.listings, checks: a.checksListings, pct: a.commissionPct };
     if (dto.commissionPct !== undefined) {
       if (a.agent?.kind === AgentKind.TUCASA && dto.commissionPct !== a.commissionPct) {
         throw new BadRequestException('TuCasa caretakers always earn 10%');
@@ -659,9 +661,11 @@ export class AgentsService {
     if (a.permissions.listings) a.listingAskedAt = null;
     await this.assignmentRepo.save(a);
     if (a.status === AssignmentStatus.ACTIVE) {
+      if (before.pct !== a.commissionPct) void this.notifyShareChanged(id, before.pct);
       const could = before.listings;
       const can = a.permissions.listings;
       if (could && !can) await this.handBackDrafts(a);
+      await this.moveVisits(a);
       if (could !== can || (can && before.checks !== a.checksListings)) void this.notifyListingChanged(id);
     }
     return this.getAssignment(id);
@@ -674,6 +678,55 @@ export class AgentsService {
     await this.propertyRepo.update(
       { listedById: agent.userId, landlordId: a.landlordId, status: PropertyStatus.DRAFT, forLandlordSince: IsNull(), removedAt: IsNull() },
       { listedById: null, sentBackAt: null, sentBackAbout: null, sentBackNote: null },
+    );
+  }
+
+  /** Inspections still to come at homes this agent no longer shows go to whoever shows them now, and so do the fees. */
+  private async moveVisits(a: AgentAssignment) {
+    const agent = a.agentId ? await this.agentRepo.findOne({ where: { id: a.agentId }, select: { id: true, userId: true } }) : null;
+    if (!agent) return;
+    const visits = this.dataSource.getRepository(Viewing);
+    const open = { hostUserId: agent.userId, property: { landlordId: a.landlordId }, status: In([ViewingStatus.AWAITING_PAYMENT, ViewingStatus.REQUESTED, ViewingStatus.CONFIRMED]) };
+    const now = new Date();
+    const rows = await visits.find({ where: [{ ...open, startsAt: MoreThan(now) }, { ...open, suggestedStartsAt: MoreThan(now) }], relations: ['property', 'property.landlord', 'property.landlord.user', 'tenant'], order: { startsAt: 'ASC' } });
+    const moved = new Map<string, { email?: string; name: string; link: { url: string; label: string }; rows: Viewing[] }>();
+    for (const propertyId of new Set(rows.map((v) => v.propertyId))) {
+      const here = rows.filter((v) => v.propertyId === propertyId);
+      const next = await this.agentLookingAfter(propertyId);
+      const landlord = here[0].property.landlord;
+      const hostUserId = next?.userId ?? landlord.userId;
+      if (hostUserId === agent.userId) continue;
+      await visits.update({ id: In(here.map((v) => v.id)), hostUserId: agent.userId, status: open.status }, { hostUserId });
+      const to = moved.get(hostUserId) ?? {
+        email: next?.email ?? landlord.user?.email,
+        name: next?.name ?? this.landlordName(landlord),
+        link: next ? { url: `${this.agentPortalUrl()}/viewings`, label: 'See your inspections' } : { url: `${this.siteUrl()}/landlord/calendar`, label: 'See your calendar' },
+        rows: [],
+      };
+      // Someone still paying hasn't booked yet.
+      to.rows.push(...here.filter((v) => v.status !== ViewingStatus.AWAITING_PAYMENT));
+      moved.set(hostUserId, to);
+    }
+    for (const to of moved.values()) {
+      if (!to.rows.length) continue;
+      const one = to.rows.length === 1;
+      this.notify(to.email, one ? 'You have a new inspection to show' : `You have ${to.rows.length} new inspections to show`, [
+        `The agent who was going to show ${one ? 'it' : 'them'} no longer looks after ${one ? 'this home' : 'these homes'}, so ${one ? 'it is' : 'they are'} yours now, with the inspection ${one ? 'fee' : 'fees'}.`,
+        ...to.rows.map((v) => `${theHome(v.property)}, ${whenInLagos(v.startsAt)}${v.status === ViewingStatus.REQUESTED ? '. Not confirmed yet' : ''}.`),
+      ], to.link);
+      for (const v of to.rows)
+        this.notify(v.tenant?.email, 'Someone else will show you the home', [`${to.name} now shows you ${theHome(v.property)}. The time, ${whenInLagos(v.startsAt)}, and your code stay the same.`], { url: `${this.siteUrl()}/tenant/booking`, label: 'See your bookings' });
+    }
+  }
+
+  private async notifyShareChanged(assignmentId: string, was: number) {
+    const a = await this.loadAssignment(assignmentId);
+    if (!a?.agent) return;
+    this.notify(
+      a.agent.user?.email,
+      `Your share with ${this.landlordName(a.landlord)} has changed`,
+      [`It was ${was}% of the rent and is now ${a.commissionPct}%. Requests you already accepted keep the share they had.`],
+      { url: `${this.agentPortalUrl()}/properties`, label: 'See your homes' },
     );
   }
 
@@ -1018,8 +1071,10 @@ export class AgentsService {
     userId: string,
   ) {
     const card = this.propertyCard(row.property);
-    const shareAmount = Math.round((b.agreedRent ?? card.price) * row.assignment.commissionPct) / 100;
     const acceptedByMe = this.acceptedBy(b, userId);
+    // One they've accepted keeps the share it was accepted with.
+    const pct = (acceptedByMe && b.agentCut?.commissionPct) || row.assignment.commissionPct;
+    const shareAmount = Math.round((b.agreedRent ?? card.price) * pct) / 100;
     return {
       id: b.id,
       bookingReference: b.bookingReference,
@@ -1227,34 +1282,8 @@ export class AgentsService {
    * agent who accepted it, under an assignment that was live for this
    * property when they did. Used by payments to split the landlord's rent.
    */
-  async agentCutForBooking(booking: Pick<Booking, 'confirmedBy' | 'confirmedAt' | 'propertyId'>) {
-    if (!booking.confirmedBy) return null;
-    const agent = await this.agentRepo.findOne({ where: { userId: booking.confirmedBy } });
-    if (!agent) return null;
-    const property = await this.propertyRepo.findOne({
-      where: { id: booking.propertyId },
-      select: { id: true, landlordId: true },
-    });
-    if (!property) return null;
-
-    const when = booking.confirmedAt ?? new Date();
-    const assignments = await this.assignmentRepo.find({
-      where: { agentId: agent.id, landlordId: property.landlordId },
-      order: { createdAt: 'DESC' },
-    });
-    const assignment = assignments.find(
-      (a) =>
-        a.status !== AssignmentStatus.PENDING &&
-        a.createdAt <= when &&
-        (!a.endedAt || a.endedAt >= when) &&
-        (!a.propertyIds?.length || a.propertyIds.includes(property.id)),
-    );
-    if (!assignment || !(assignment.commissionPct > 0)) return null;
-    return {
-      agentId: agent.id,
-      assignmentId: assignment.id,
-      commissionPct: assignment.commissionPct,
-    };
+  agentCutForBooking(booking: Accepted) {
+    return agentCutAt(this.dataSource.manager, booking);
   }
 
   /**
@@ -1263,7 +1292,7 @@ export class AgentsService {
    * looking after the home would earn by saying yes.
    */
   async shareForBooking(
-    booking: Pick<Booking, 'confirmedBy' | 'confirmedAt' | 'propertyId'>,
+    booking: Accepted,
   ): Promise<{ name: string | null; pct: number } | null> {
     if (!booking.confirmedBy) {
       const agent = await this.agentLookingAfter(booking.propertyId);
@@ -1373,30 +1402,9 @@ export class AgentsService {
         accountNumber: agent.payoutAccountNumber,
         accountName: agent.payoutAccountName,
         checked: !!agent.payoutBankCode,
+        waitsUntil: await accountWaitsUntil(this.dataSource.manager, userId),
       },
     };
-  }
-
-  async updateMyPayoutDetails(userId: string, dto: PayoutDetailsDto) {
-    const agent = await this.agentRepo.findOne({ where: { userId } });
-    if (!agent) throw new NotFoundException('Agent profile not found');
-    const checked = dto.bankCode
-      ? await this.paystack
-          .verifyBankAccount(dto.accountNumber, dto.bankCode)
-          .catch((err) => {
-            throw new BadRequestException(
-              `We couldn't check that account with the bank: ${String(err.message).replace(/\.+$/, '')}. Check the number and bank.`,
-            );
-          })
-      : { bankName: dto.bankName!.trim(), bankCode: null, accountNumber: dto.accountNumber, accountName: dto.accountName!.trim() };
-    const changed = agent.payoutAccountNumber !== checked.accountNumber || agent.payoutBankCode !== checked.bankCode;
-    agent.payoutBankName = checked.bankName;
-    agent.payoutBankCode = checked.bankCode;
-    agent.payoutAccountNumber = checked.accountNumber;
-    agent.payoutAccountName = checked.accountName;
-    if (changed) agent.payoutRecipientCode = null;
-    await this.agentRepo.save(agent);
-    return this.myEarnings(userId);
   }
 
   /** Admin: every agent commission tenants have paid for. */
@@ -1603,7 +1611,7 @@ export class AgentsService {
       if (!a?.agent) return;
       const landlord = this.landlordName(a.landlord);
       this.notify(a.agent.user?.email, `You no longer look after ${landlord}'s properties`, [
-        `Your work for ${landlord} has ended. Commission you already earned is still paid to you.`,
+        `Your work for ${landlord} has ended. Commission you already earned is still paid to you. Inspections still to come are now shown by someone else.`,
       ]);
     } catch (err) {
       this.logger.warn(`notifyEnded failed: ${(err as Error).message}`);

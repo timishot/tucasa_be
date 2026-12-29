@@ -26,6 +26,7 @@ import { MailService } from '@/modules/mail/mail.service';
 import { PaymentsService, ReversedAgentShare } from '@/modules/payments/payments.service';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { refundWaiting } from '@/modules/payouts/payout-holds';
 import { RefundsService } from './refunds.service';
 import { CautionService } from './caution.service';
 import { canStillCancel, cancelUntil, cancellationAmounts } from './cancellation-rules';
@@ -81,7 +82,8 @@ export class CancellationsService {
         canCancel:
           booking.status === BookingStatus.COMPLETED &&
           canStillCancel(payment.paidAt) &&
-          !(await this.ds.getRepository(Refund).exists({ where: { paymentId: payment.id, forCaution: true } })),
+          !(await this.ds.getRepository(Refund).exists({ where: { paymentId: payment.id, forCaution: true } })) &&
+          !(await refundWaiting(this.ds.manager, bookingId)),
         cancelUntil: cancelUntil(payment.paidAt),
         ...cancellationAmounts(Number(payment.amountKobo), await this.serviceFee(payment.id)),
         refund: null,
@@ -153,6 +155,7 @@ export class CancellationsService {
     }
     if (await em.exists(Refund, { where: { paymentId: payment.id, forCaution: true } }))
       throw new ConflictException('Part of this payment has already gone back to you. Contact TuCasa to cancel.');
+    if (await refundWaiting(em, bookingId)) throw new ConflictException('TuCasa is already working on giving you this money back. Contact us if you have a question.');
     if (!canStillCancel(payment.paidAt)) {
       throw new BadRequestException(
         "It's been more than 48 hours since you paid, so this booking can't be cancelled online.",

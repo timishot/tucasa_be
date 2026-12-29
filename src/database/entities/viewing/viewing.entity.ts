@@ -198,6 +198,14 @@ export class Viewing {
   @Column({ type: 'timestamp', nullable: true })
   disputeClosedAt: Date | null;
 
+  /** Wrong check-in codes typed so far. */
+  @Column({ type: 'int', default: 0 })
+  wrongCodes: number;
+
+  /** The rent payment this fee was last taken off, before that payment has gone through. */
+  @Column({ type: 'uuid', nullable: true })
+  creditHeldByPaymentId: string | null;
+
   /** Fee counted against a rent payment's service fee (no double use). */
   @Column({ type: 'uuid', nullable: true })
   creditUsedByPaymentId: string | null;

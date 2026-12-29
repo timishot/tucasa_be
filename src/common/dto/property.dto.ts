@@ -154,7 +154,9 @@ export class CreatePropertyDto {
 
   @ApiPropertyOptional({ example: 12, description: 'Rental period in months' })
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(1)
+  @Max(60)
   period?: number;
 }
 
@@ -245,7 +247,9 @@ export class UpdatePropertyDto {
 
   @ApiPropertyOptional({ example: 12 })
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(1)
+  @Max(60)
   period?: number;
 }
 

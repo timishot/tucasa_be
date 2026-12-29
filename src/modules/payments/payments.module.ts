@@ -9,6 +9,7 @@ import {
   PaymentAllocation,
   PaymentEvent,
   Refund,
+  PaymentDispute,
   Payout,
   PayoutSettings,
   LedgerEntry,
@@ -23,6 +24,7 @@ import { PaystackModule } from '@/modules/providers/paystack/paystack.module';
 import { IdentityCheckModule } from '@/modules/identity-check/identity-check.module';
 import { NotificationsModule } from '@/modules/notifications/notifications.module';
 import { MailModule } from '@/modules/mail/mail.module';
+import { DisputesService } from '@/modules/payouts/disputes.service';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { CautionService } from '@/modules/refunds/caution.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
@@ -51,6 +53,7 @@ import { ViewingsModule } from '@/modules/viewings/viewings.module';
       PaymentAllocation,
       PaymentEvent,
       Refund,
+      PaymentDispute,
       Payout,
       PayoutSettings,
       LedgerEntry,
@@ -70,6 +73,7 @@ import { ViewingsModule } from '@/modules/viewings/viewings.module';
     PaystackWebhookService,
     RefundsService,
     PayoutsService,
+    DisputesService,
     CancellationsService,
     CautionService,
   ],

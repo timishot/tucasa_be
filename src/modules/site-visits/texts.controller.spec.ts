@@ -14,7 +14,7 @@ function setUp(waiting: unknown[], landlord: unknown = { id: 'l1' }) {
   const forMe = { waitingFor: jest.fn().mockResolvedValue(waiting), sayYes: jest.fn().mockResolvedValue(undefined) };
   const ds = { getRepository: () => ({ findOne }) };
   const no = {} as never;
-  const service = new ListingVisitService(ds as never, no, no, forMe as unknown as ListForMeService, no, no, no, no, no);
+  const service = new ListingVisitService(ds as never, no, no, forMe as unknown as ListForMeService, no, no, no, no, no, no);
   const send = (Body: string, signature?: string) => {
     const body = { From: '+2348000000001', Body };
     return new TextsController(service).incoming({ headers: { 'x-twilio-signature': signature ?? getExpectedTwilioSignature('secret', URL, body) } } as never, body);
