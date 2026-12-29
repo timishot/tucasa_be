@@ -211,9 +211,31 @@ export class MailService {
     }
   }
 
+  /** Instead of a code, when someone signs up with an email that already has an account. */
+  async sendHasAccountEmail(to: string, loginUrl: string, resetUrl: string): Promise<void> {
+    await this.sendWithRetry({
+      to,
+      from: this.configService.get<string>('mail.from', 'noreply@tucasa.me'),
+      subject: 'You already have a TuCasa account',
+      html: `
+        <h4>Hello,</h4>
+        <p>Someone, probably you, asked for a code to confirm this email on TuCasa. It is already confirmed, so you don't need one.</p>
+        <p><a href="${loginUrl}">Log in with your password</a></p>
+        <p>Forgot it? <a href="${resetUrl}">Set a new password</a>. If you usually log in with Google, use that.</p>
+        <p>If this wasn't you, ignore this email.</p>
+        <p>Best regards,<br>Tu Casa</p>
+      `,
+    });
+  }
+
   /** A 6-digit code, to check a new email address or to finish logging in. */
-  async sendCodeEmail(to: string, code: string, reason: 'verify' | 'login', minutes: number): Promise<void> {
-    const what = reason === 'verify' ? 'confirm your email' : 'finish logging in';
+  async sendCodeEmail(to: string, code: string, reason: 'verify' | 'login' | 'phone', minutes: number): Promise<void> {
+    const what = { verify: 'confirm your email', login: 'finish logging in', phone: 'change your phone number' }[reason];
+    const notYou = {
+      verify: "If you didn't sign up, ignore this email.",
+      login: "If this wasn't you, change your password now.",
+      phone: "If this wasn't you, don't share the code. Log out your other devices in your TuCasa settings.",
+    }[reason];
     await this.sendWithRetry({
       to,
       from: this.configService.get<string>('mail.from', 'noreply@tucasa.me'),
@@ -223,7 +245,7 @@ export class MailService {
         <p>Type this code on TuCasa to ${what}:</p>
         <h2 style="letter-spacing:6px">${code}</h2>
         <p>It works for ${minutes} minutes. TuCasa will never call or message you to ask for it.</p>
-        <p>${reason === 'verify' ? "If you didn't sign up, ignore this email." : "If this wasn't you, change your password now."}</p>
+        <p>${notYou}</p>
         <p>Best regards,<br>Tu Casa</p>
       `,
     });

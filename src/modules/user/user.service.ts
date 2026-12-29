@@ -75,8 +75,8 @@ export class UsersService {
   async update(id: string, dto: UpdateUserDto, admin?: Users) {
     const user = await this.findById(id);
 
-    // Check if trying to update email to one that already exists
-    if (dto.email && dto.email !== user.email) {
+    // Only staff can change an email. Anyone else would just learn which ones are taken.
+    if (admin?.role === Role.ADMIN && dto.email && dto.email !== user.email) {
       const existingUser = await this.findByEmail(dto.email);
       if (existingUser) {
         throw new ConflictException(`Email ${dto.email} is already in use`);

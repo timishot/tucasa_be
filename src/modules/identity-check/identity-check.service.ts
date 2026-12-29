@@ -19,6 +19,7 @@ import {
   type IdentitySide,
 } from '@entities/auth/identity-check.entity';
 import { AgentKind, AgentProfile, AgentStatus } from '@entities/agent/agent-profile.entity';
+import { NAME_LOCKED } from '@/common/utils/name-lock';
 import { ListIdentityChecksDto, RejectIdentityCheckDto } from '@/common/dto/identity-check.dto';
 import { agentSiteUrl } from '@/common/utils/site';
 import { idFileType, type UploadedDocument } from '@/common/utils/file-type';
@@ -193,7 +194,8 @@ export class IdentityCheckService {
 
   /** Once the ID is sent, the name and birthday it is checked against stay as they are. */
   async nameIsLocked(userId: string): Promise<boolean> {
-    return this.checks.exists({ where: { userId, status: In(SETTLED) } });
+    const [{ locked }] = await this.dataSource.query(`SELECT ${NAME_LOCKED} AS "locked"`, [userId]);
+    return locked;
   }
 
   // ─── TuCasa staff ────────────────────────────────────────

@@ -23,7 +23,7 @@ import {
 } from '@/common/dto/custom-fee.dto';
 
 @ApiTags('Custom Fees')
-@StaffCan('home_checks')
+@StaffCan('home_checks', { item: 'home_costs', param: 'rentalConditionId' })
 @Controller('rental-conditions/:rentalConditionId/custom-fees')
 export class CustomFeesController {
   constructor(private readonly customFeesService: CustomFeesService) {}
@@ -77,6 +77,7 @@ export class CustomFeesController {
   }
 
   @Put(':id')
+  @StaffCan('home_checks', { item: 'home_fee' })
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @OwnsProperty('customFee', 'id', true)
   @ApiOperation({ summary: 'Update a custom fee' })
@@ -91,6 +92,7 @@ export class CustomFeesController {
   }
 
   @Delete(':id')
+  @StaffCan('home_checks', { item: 'home_fee' })
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @OwnsProperty('customFee', 'id', true)
   @HttpCode(HttpStatus.NO_CONTENT)

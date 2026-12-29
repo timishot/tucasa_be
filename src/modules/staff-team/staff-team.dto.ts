@@ -10,7 +10,7 @@ class SeatDto {
   @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) zoneIds: string[];
   @IsOptional() @IsBoolean() cityLead?: boolean;
   @IsOptional() @IsBoolean() headOfOps?: boolean;
-  /** Needed for Super admin and Finance: the second Super admin reads it. */
+  /** Needed for Super admin, Finance and Head of ops: the second Super admin reads it. */
   @IsOptional() @IsString() @MaxLength(500) why?: string;
 }
 

@@ -1,7 +1,7 @@
 import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from 'typeorm';
 import type { StaffRole } from './staff-member.entity';
 
-/** Someone we've asked to join TuCasa's staff. Super admin and Finance wait for a second Super admin first. */
+/** Someone we've asked to join TuCasa's staff. Super admin, Finance and Head of ops wait for a second Super admin first. */
 @Entity('staff_invites')
 export class StaffInvite {
   @PrimaryGeneratedColumn('uuid')

@@ -3,6 +3,7 @@ import { DataSource, In, IsNull, Not } from 'typeorm';
 import { Users } from '@database/entities';
 import { Landlord } from '@entities/landlord/landlord.entity';
 import { Property, PropertyStatus as P } from '@entities/property/property.entity';
+import { NAME_LOCKED } from '@/common/utils/name-lock';
 import type { ListForMeDto } from '@/common/dto/listing-flow.dto';
 import { nairaFromKobo, personName } from '@/common/utils/format';
 import { adminSiteUrl } from '@/common/utils/site';
@@ -43,7 +44,7 @@ export class ListForMeService {
     const zone = await this.flow.mustBeOpen(place);
     const waiting = await this.repo().count({ where: { landlordId: landlord.id, status: P.DRAFT, listForMe: Not(IsNull()), removedAt: IsNull() } });
     if (waiting >= MOST_AT_ONCE) throw new ConflictException("We're already listing 5 homes for you. Ask for more once those are done.");
-    if (dto.name && !checks.identity && dto.name !== personName(landlord.user)) {
+    if (dto.name && dto.name !== personName(landlord.user) && !(await this.ds.query(`SELECT ${NAME_LOCKED} AS "locked"`, [user.id]))[0].locked) {
       const [firstName, ...rest] = dto.name.split(/\s+/);
       await this.ds.getRepository(Users).update(user.id, { firstName, lastName: rest.join(' ') });
     }

@@ -6,21 +6,19 @@ import { Role, Users } from '@database/entities';
 import { Zone } from '@entities/area/zone.entity';
 import { StaffInvite } from '@entities/staff/staff-invite.entity';
 import { StaffLog } from '@entities/staff/staff-log.entity';
-import { StaffMember, type StaffRole } from '@entities/staff/staff-member.entity';
+import { StaffMember } from '@entities/staff/staff-member.entity';
 import { SiteVisit } from '@entities/site-visit/site-visit.entity';
 import { adminSiteUrl } from '@/common/utils/site';
 import { personName } from '@/common/utils/format';
 import { ApprovalsService } from '@/modules/approvals/approvals.service';
 import { MailService } from '@/modules/mail/mail.service';
-import { powersOf, roleName, zonesSeen } from '@/modules/staff/staff-powers';
+import { highRole, powersOf, roleName, zonesSeen } from '@/modules/staff/staff-powers';
 import { StaffService } from '@/modules/staff/staff.service';
 import type { EditStaffDto, InviteStaffDto, JoinStaffDto, SaveZonesDto } from './staff-team.dto';
 
 const INVITE_DAYS = 7;
 const DAY = 86_400_000;
 const fingerprint = (token: string) => createHash('sha256').update(token).digest('hex');
-/** They can move money or change other staff, so a second Super admin agrees first. */
-const NEEDS_SECOND: StaffRole[] = ['super_admin', 'finance'];
 
 type Seat = Pick<StaffMember, 'role' | 'zoneIds' | 'cityLead' | 'headOfOps'>;
 
@@ -111,7 +109,7 @@ export class StaffTeamService implements OnModuleInit {
     if (open?.status === 'waiting') throw new ConflictException({ code: 'ALREADY_WAITING', message: 'An invite for this email is already waiting for approval.' });
     if (open) await repo.update(open.id, { status: 'cancelled' });
     const invite = await repo.save(repo.create({ ...seat, name: dto.name.trim(), email, invitedById: me.userId }));
-    if (await this.needsSecond(seat.role)) {
+    if (await this.needsSecond(seat)) {
       const why = dto.why?.trim();
       if (!why) {
         await repo.delete(invite.id);
@@ -148,7 +146,7 @@ export class StaffTeamService implements OnModuleInit {
 
   async openLink(token: string) {
     const i = await this.byToken(token);
-    return { name: i.name, email: i.email, roleName: roleName(i), covers: this.covers(i, await this.staff.allZones()), needsTwoStep: NEEDS_SECOND.includes(i.role) };
+    return { name: i.name, email: i.email, roleName: roleName(i), covers: this.covers(i, await this.staff.allZones()), needsTwoStep: !!highRole(i) };
   }
 
   /** They choose a password; the link proved the email is theirs. */
@@ -162,7 +160,7 @@ export class StaffTeamService implements OnModuleInit {
       const made = await this.auth.api.signUpEmail({ body: { email: invite.email, password: dto.password, name: invite.name, firstName, lastName: rest.join(' ') } as never });
       await this.ds.transaction(async (em) => {
         await em.update(Users, made.user.id, { role: Role.ADMIN, emailVerified: true });
-        await em.insert(StaffMember, { userId: made.user.id, role: invite.role, zoneIds: invite.zoneIds, cityLead: invite.cityLead, headOfOps: invite.headOfOps, needsTwoStep: NEEDS_SECOND.includes(invite.role) });
+        await em.insert(StaffMember, { userId: made.user.id, role: invite.role, zoneIds: invite.zoneIds, cityLead: invite.cityLead, headOfOps: invite.headOfOps, needsTwoStep: !!highRole(invite) });
       });
       await this.staff.log(await this.staff.person(made.user.id), { did: `Joined TuCasa as ${roleName(invite)}`, itemType: 'staff', itemId: made.user.id, item: invite.name });
       return { email: invite.email };
@@ -179,7 +177,7 @@ export class StaffTeamService implements OnModuleInit {
     const m = await this.mine(me, userId);
     const seat = await this.seat(me, dto);
     if (m.role === 'super_admin' && seat.role !== 'super_admin') await this.keepOneSuper(userId);
-    if (seat.role !== m.role && (await this.needsSecond(seat.role))) {
+    if (highRole(seat) !== highRole(m) && (await this.needsSecond(seat))) {
       const why = dto.why?.trim();
       if (!why) throw new BadRequestException('Say why they need this access');
       await this.askForAccess(me, { name: personName(m.user) ?? 'Staff', seat, itemId: userId, data: { userId, seat }, why, isNew: false });
@@ -303,15 +301,15 @@ export class StaffTeamService implements OnModuleInit {
   }
 
   /** With only one Super admin there's no second one to ask, so they may add the next by themselves. */
-  private async needsSecond(role: StaffRole) {
-    if (!NEEDS_SECOND.includes(role)) return false;
-    if (role !== 'super_admin') return true;
+  private async needsSecond(seat: Seat) {
+    const high = highRole(seat);
+    if (high !== 'super_admin') return !!high;
     return (await this.staff.everyone()).filter((m) => m.active && m.role === 'super_admin').length > 1;
   }
 
   private async askForAccess(me: StaffMember, a: { name: string; seat: Seat; itemId: string; data: Record<string, unknown>; why: string; isNew: boolean }) {
     const role = roleName(a.seat);
-    const now = (await this.staff.everyone()).filter((m) => m.active && m.role === a.seat.role).map((m) => personName(m.user));
+    const now = (await this.staff.everyone()).filter((m) => m.active && highRole(m) === highRole(a.seat)).map((m) => personName(m.user));
     return this.approvals.raise(me, {
       kind: 'access',
       title: `Give ${role} access to ${a.name}`,
@@ -322,7 +320,7 @@ export class StaffTeamService implements OnModuleInit {
       data: a.data,
       detail: {
         groups: [
-          { title: 'Access', rows: [['Role', role], ['Cities', 'All cities'], ['Can move money', 'Yes, within the approval rules']] },
+          { title: 'Access', rows: [['Role', role], ['Cities', 'All cities'], a.seat.headOfOps ? ['Can approve', 'Large refunds, own rates and removing homes'] : ['Can move money', 'Yes, within the approval rules']] },
           { title: 'Checks', rows: [['Two-step login', a.isNew ? 'Needed the first time they sign in' : 'Needed before they can do anything'], [`${role} staff now`, `${now.length}${now.length ? `, ${now.join(', ')}` : ''}`]] },
         ],
         approve: { title: `Give ${a.name} ${role} access?`, text: a.isNew ? `${a.name} gets an invite by email. It runs out in ${INVITE_DAYS} days.` : `${a.name}'s role changes straight away.`, action: 'Approve access' },
@@ -335,7 +333,7 @@ export class StaffTeamService implements OnModuleInit {
   }
 
   private async change(userId: string, seat: Seat) {
-    await this.ds.getRepository(StaffMember).update(userId, { ...seat, ...(NEEDS_SECOND.includes(seat.role) ? { needsTwoStep: true } : {}) });
+    await this.ds.getRepository(StaffMember).update(userId, { ...seat, ...(highRole(seat) ? { needsTwoStep: true } : {}) });
   }
 
   private async keepOneSuper(userId: string) {

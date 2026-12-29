@@ -5,6 +5,8 @@ import type { StaffPower } from './staff-powers';
 /** What staff act on. Decides how it's called in the log and which zones it's in. */
 export type StaffItem =
   | 'home'
+  | 'home_costs'
+  | 'home_fee'
   | 'booking'
   | 'user'
   | 'landlord'
