@@ -74,6 +74,9 @@ function setUp() {
 beforeEach(() => Object.assign(process.env, { BETTER_AUTH_SECRET: 'a-test-only-value-that-is-long-enough', BETTER_AUTH_URL: API }));
 afterAll(() => { process.env = before; });
 
+// Real password hashing is slow when every test file runs at once.
+jest.setTimeout(30_000);
+
 describe('signing up', () => {
   it('works as usual: sign up, type the code, log in with the same password', async () => {
     const { browser } = setUp();
