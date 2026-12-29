@@ -11,7 +11,7 @@ const home = (id: string) => ({ id, title: `Flat ${id}` });
 
 function setUp(waiting: unknown[], landlord: unknown = { id: 'l1' }) {
   const findOne = jest.fn().mockResolvedValue(landlord);
-  const forMe = { waitingFor: jest.fn().mockResolvedValue(waiting), sayYes: jest.fn().mockResolvedValue(undefined) };
+  const forMe = { waitingFor: jest.fn().mockResolvedValue(waiting), sayYes: jest.fn(async (h: object) => ({ ...h, status: 'published' })) };
   const ds = { getRepository: () => ({ findOne }) };
   const no = {} as never;
   const service = new ListingVisitService(ds as never, no, no, forMe as unknown as ListForMeService, no, no, no, no, no, no);
@@ -42,6 +42,12 @@ describe('texts people send back', () => {
     const t = setUp([home('a')]);
     expect(await t.send(word)).toContain('is live on TuCasa now');
     expect(t.forMe.sayYes).toHaveBeenCalledWith(home('a'), 'text');
+  });
+
+  it('says so when the home goes to staff first', async () => {
+    const t = setUp([home('a')]);
+    t.forMe.sayYes.mockImplementation(async (h) => ({ ...h, status: 'pending' }));
+    expect(await t.send('YES')).toContain('TuCasa checks it again before it goes live');
   });
 
   it.each(['yesterday', 'no', 'yes but change the rent'])('does not take "%s" as a yes', async (word) => {

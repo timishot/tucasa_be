@@ -7,7 +7,7 @@ import { AgentStatus } from '@entities/agent/agent-profile.entity';
 import { Landlord, LandlordType } from '@entities/landlord/landlord.entity';
 import { LandlordVerification, VerificationStatus } from '@entities/landlord/landlord-verification.entity';
 import { takenDownHomes } from '@/modules/viewings/taken-down';
-import { Property, PropertyStatus as P, type AgentChange, type NewPin } from '@entities/property/property.entity';
+import { Property, PropertyStatus as P, type AgentChange, type NewPin, type Pin } from '@entities/property/property.entity';
 import { SiteVisit, SiteVisitStatus } from '@entities/site-visit/site-visit.entity';
 import { personName } from '@/common/utils/format';
 import { WordingService } from '@/modules/agreements/wording.service';
@@ -21,8 +21,15 @@ import { StaffService } from '@/modules/staff/staff.service';
 /** Taken down and put back within this long isn't a new home, so nobody is told again. */
 const RELISTED_AFTER_MS = 14 * 86_400_000;
 /** Smaller moves than this go live straight away. */
-const CHECK_MOVES_OVER_METERS = 200;
+export const CHECK_MOVES_OVER_METERS = 200;
+/** It's with TuCasa now, so an earlier wait for its landlord's yes is over. */
+export const NO_YES_NEEDED = { listForMe: null, filledAt: null, forYesSince: null, editedAfterFillAt: null };
 const NOTHING_SENT_BACK = { sentBackAt: null, sentBackAbout: null, sentBackNote: null };
+
+/** Where a home's pin is now. */
+export const pinOf = (h: Pick<Property, 'latitude' | 'longitude'>): Pin | null => (h.latitude == null || h.longitude == null ? null : { latitude: Number(h.latitude), longitude: Number(h.longitude) });
+
+export const metersBetween = (a: Pin, b: Pin) => Math.round(kmBetween(a, b) * 1000);
 
 /** Copies every column of a home's row to another home, with a new id. */
 async function copyRow(m: EntityManager, table: string, key: string, from: string, to: string) {
@@ -72,8 +79,7 @@ export class ListingFlowService {
     // Saving changes to a home that's live or lived in doesn't send it round again.
     if (home.status === P.RENTED || home.status === P.PUBLISHED) return home;
     if (home.status === P.PENDING) return home;
-    if ((await takenDownHomes(this.ds.manager, [id])).size)
-      throw new ConflictException({ code: 'HOME_TAKEN_DOWN', message: "TuCasa took this home down, so it can't go live. The home's page says why." });
+    await this.mustNotBeDown(id);
     const isLandlord = home.landlord.userId === by.id;
     if (isLandlord || by.role === Role.ADMIN) return this.toTucasa(home, by.id, isLandlord);
     const works = await this.listsFor(by.id, home.landlordId);
@@ -89,17 +95,22 @@ export class ListingFlowService {
     return this.find(id);
   }
 
+  async mustNotBeDown(id: string, m: EntityManager = this.ds.manager) {
+    if ((await takenDownHomes(m, [id])).size)
+      throw new ConflictException({ code: 'HOME_TAKEN_DOWN', message: "TuCasa took this home down, so it can't go live. The home's page says why." });
+  }
+
   /** Where homes can be listed now, for the address step. */
   async areas() {
     return (await this.staff.allAreas()).filter((a) => !a.paused).map(({ id, name, state, places, wholeState }) => ({ id, name, state, places, wholeState }));
   }
 
-  async mustBeOpen(home: Pick<Property, 'address' | 'street' | 'lga' | 'state' | 'flat'>) {
+  async mustBeOpen(home: Pick<Property, 'address' | 'street' | 'lga' | 'state' | 'flat'>, otherwise = "The home is saved as a draft, and we'll tell you when we open there.") {
     await assertNotBlocked(this.ds.manager, home);
     const { zone, area } = await this.staff.placeOf(home);
     if (!zone || !area || area.paused) {
       const place = home.lga ?? home.state ?? 'this area';
-      throw new BadRequestException({ code: 'AREA_NOT_OPEN', message: `TuCasa isn't open in ${place} yet. The home is saved as a draft, and we'll tell you when we open there.` });
+      throw new BadRequestException({ code: 'AREA_NOT_OPEN', message: `TuCasa isn't open in ${place} yet. ${otherwise}` });
     }
     return zone;
   }
@@ -125,6 +136,7 @@ export class ListingFlowService {
   }
 
   private async toTucasa(home: Property, byUserId: string, byLandlord: boolean): Promise<Property> {
+    await this.mustNotBeDown(home.id);
     await this.wording.mustHaveAgreedOnce(home.landlordId, byUserId);
     const zone = await this.mustBeOpen(home);
     const c = await this.landlordChecks(home);
@@ -140,10 +152,10 @@ export class ListingFlowService {
       return this.find(home.id);
     }
     // TuCasa has seen it, and nothing says it has to look again.
-    if (home.verifiedAt && home.status === P.INACTIVE && !home.turnedDownFor) return this.goLive(home.id);
+    if (home.verifiedAt && home.status === P.INACTIVE && !home.turnedDownFor && !home.changesAsked && !home.changesNeedVisit) return this.goLive(home.id);
     await this.repo().update(home.id, {
       status: P.PENDING, zoneId: zone.id, sentAt: new Date(), forLandlordSince: null, forIdCheckSince: null, ...NOTHING_SENT_BACK,
-      changesAsked: null, turnedDownFor: null, visitNudges: 0, listForMe: null, ...approved,
+      changesAsked: null, turnedDownFor: null, visitNudges: 0, ...NO_YES_NEEDED, ...approved,
     });
     return this.find(home.id);
   }
@@ -153,19 +165,20 @@ export class ListingFlowService {
     const waiting = await this.repo().find({ where: { status: P.DRAFT, forIdCheckSince: Not(IsNull()), removedAt: IsNull() }, relations: ['landlord', 'landlord.user'] });
     for (const home of waiting) {
       if (!(await this.landlordChecks(home)).identity) continue;
-      const done = await this.repo().update({ id: home.id, forIdCheckSince: Not(IsNull()) }, { status: P.PENDING, sentAt: new Date(), forIdCheckSince: null, changesAsked: null, turnedDownFor: null, visitNudges: 0 });
+      const done = await this.repo().update({ id: home.id, status: P.DRAFT, forIdCheckSince: Not(IsNull()) }, { status: P.PENDING, sentAt: new Date(), forIdCheckSince: null, changesAsked: null, turnedDownFor: null, visitNudges: 0, ...NO_YES_NEEDED });
       if (done.affected) await this.tellLandlord(home, `id-checked:${Date.now()}`, `Your ID is checked, so ${theHome(home)} is with TuCasa now. Pick a time for our visit.`, 'Pick a time', '/visit');
     }
   }
 
   /** TuCasa said yes. `staffId` is who decided; leave it out for a home that was already checked. */
   async goLive(id: string, staffId?: string, m: EntityManager = this.ds.manager): Promise<Property> {
+    await this.mustNotBeDown(id, m);
     const home = await m.findOneOrFail(Property, { where: { id }, relations: ['landlord', 'landlord.user'] });
     const fresh = !home.publishedAt || Date.now() - home.publishedAt.getTime() > RELISTED_AFTER_MS;
     await m.update(Property, id, {
-      status: P.PUBLISHED, changesAsked: null, landlordNudges: 0, changesNeedVisit: false, turnedDownFor: null,
+      status: P.PUBLISHED, changesAsked: null, forLandlordSince: null, forIdCheckSince: null, landlordNudges: 0, changesNeedVisit: false, turnedDownFor: null, editedAfterFillAt: null,
       ...(fresh && { publishedAt: new Date() }),
-      ...(staffId && { verifiedAt: new Date(), verifiedBy: staffId }),
+      ...(staffId && { verifiedAt: new Date(), verifiedBy: staffId, checkedPin: pinOf(home), newPhotos: null }),
     });
     await includeNewHome(m, home);
     return m.findOneOrFail(Property, { where: { id }, relations: ['landlord', 'landlord.user'] });
@@ -176,7 +189,7 @@ export class ListingFlowService {
   private async mineToCheck(id: string, userId: string): Promise<Property> {
     const home = await this.find(id);
     if (home.landlord.userId !== userId) throw new NotFoundException('Home not found');
-    if (!home.forLandlordSince) throw new ConflictException("This home isn't waiting for you any more. Reload the page.");
+    if (!home.forLandlordSince || home.status !== P.DRAFT) throw new ConflictException("This home isn't waiting for you any more. Reload the page.");
     return home;
   }
 
@@ -288,15 +301,26 @@ export class ListingFlowService {
 
   // ─── Moving the pin of a checked home ────────────────────
 
-  /** Nothing to check for a home TuCasa hasn't seen yet. Elsewhere, tenants keep the old spot until Ops looks. */
+  /**
+   * Nothing to check for a home TuCasa hasn't seen yet. Elsewhere, tenants keep the old spot until
+   * Ops looks. Measured from the spot TuCasa last agreed to, so many small moves count together.
+   */
   pinToCheck(home: Property, to: { latitude?: number; longitude?: number }, byId: string): NewPin | null {
-    if (!home.verifiedAt || home.latitude == null || home.longitude == null || to.latitude === undefined || to.longitude === undefined) return null;
-    const meters = Math.round(kmBetween({ latitude: Number(home.latitude), longitude: Number(home.longitude) }, { latitude: to.latitude, longitude: to.longitude }) * 1000);
-    return meters > CHECK_MOVES_OVER_METERS ? { latitude: to.latitude, longitude: to.longitude, meters, movedAt: new Date().toISOString(), byId } : null;
+    const from = home.checkedPin ?? pinOf(home);
+    if (!home.verifiedAt || !from || (to.latitude == null && to.longitude == null)) return null;
+    const next = { latitude: to.latitude ?? Number(home.latitude ?? from.latitude), longitude: to.longitude ?? Number(home.longitude ?? from.longitude) };
+    const meters = metersBetween(from, next);
+    return meters > CHECK_MOVES_OVER_METERS ? { ...next, meters, movedAt: new Date().toISOString(), byId } : null;
   }
 
   async cancelPin(id: string): Promise<Property> {
     await this.repo().update(id, { newPin: null });
+    return this.find(id);
+  }
+
+  /** The landlord keeps the address tenants see now. */
+  async cancelAddress(id: string): Promise<Property> {
+    await this.repo().update(id, { newAddress: null });
     return this.find(id);
   }
 

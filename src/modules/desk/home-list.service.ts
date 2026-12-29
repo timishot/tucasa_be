@@ -7,7 +7,7 @@ import type { HomesDto } from './desk.dto';
 import { csv, Filter, homeAs, MOST_IN_A_FILE, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 
-const FLAG = `(SELECT f."status"::text FROM "property_flags" f WHERE f."propertyId" = p."id" ORDER BY f."createdAt" DESC LIMIT 1)`;
+const FLAG = `(SELECT f."status"::text FROM "property_flags" f WHERE f."propertyId" = p."id" ORDER BY (f."status"::text = 'cleared'), f."createdAt" DESC LIMIT 1)`;
 const AGENT = `EXISTS (SELECT 1 FROM "agent_assignment" s WHERE s."landlordId" = p."landlordId" AND s."status" = 'active' AND (s."propertyIds" IS NULL OR p."id" = ANY(s."propertyIds")))`;
 const AGENT_NAME = `(SELECT ${personAs('au')} FROM "agent_assignment" s JOIN "agent_profile" g ON g."id" = s."agentId" JOIN "user" au ON au."id" = g."userId"
   WHERE s."landlordId" = p."landlordId" AND s."status" = 'active' AND (s."propertyIds" IS NULL OR p."id" = ANY(s."propertyIds")) LIMIT 1)`;

@@ -272,6 +272,11 @@ export class VisitNoticesService {
     return this.quietly('Pin answered', () => this.bothSides(p, `pin:${p.id}:${Date.now()}`, text, 'See the home'));
   }
 
+  addressAnswered(p: Property, yes: boolean) {
+    const text = yes ? `The new address of ${theHome(p)} is live. Tenants see it now.` : `We kept the old address for ${theHome(p)}. Get in touch if that's wrong.`;
+    return this.quietly('Address answered', () => this.bothSides(p, `address:${p.id}:${Date.now()}`, text, 'See the home'));
+  }
+
   /** The agent who listed it, and its landlord. */
   private async bothSides(p: Property, key: string, text: string, label: string) {
     const agentId = p.listedById ?? (await this.agents.agentLookingAfter(p.id))?.userId ?? null;

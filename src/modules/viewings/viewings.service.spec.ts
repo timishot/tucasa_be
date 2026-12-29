@@ -1,5 +1,5 @@
 import { ViewingsService } from './viewings.service';
-import { HostPayout, ViewingStatus } from '@entities/viewing/viewing.entity';
+import { FlagStatus, HostPayout, ViewingStatus } from '@entities/viewing/viewing.entity';
 import { PaymentStatus } from '@entities/payments';
 
 // Ada picked a ₦2,000 inspection time and opened the Paystack page.
@@ -224,5 +224,46 @@ describe('Typing the check-in code', () => {
     jest.spyOn(svc as any, 'openFlag').mockResolvedValue(null);
     await svc.checkIn(tunde, 'v-1', { code: '4821' });
     expect(v).toMatchObject({ status: ViewingStatus.DONE, hostPayout: HostPayout.DUE });
+  });
+});
+
+describe('Putting a home back up', () => {
+  function staff(status: FlagStatus, others: FlagStatus[] = []) {
+    const property: any = { id: 'p-1', status: 'inactive' };
+    const all: any[] = [{ id: 'f-0', propertyId: 'p-1', status, property, askedAgainAt: new Date(), lookedAgainAt: null, answers: [] }, ...others.map((s, i) => ({ id: `f-${i + 1}`, propertyId: 'p-1', status: s }))];
+    const flags: any = {
+      findOne: async () => all[0],
+      update: async (where: any, set: any) => void all.filter((f) => f.status === where.status).forEach((f) => Object.assign(f, set)),
+      save: async (f: any) => f,
+      manager: { existsBy: async () => false, find: async (_: any, { where }: any) => all.filter((f) => where.status.value.includes(f.status)) },
+    };
+    const properties: any = { save: async () => property, update: async (_: any, set: any) => Object.assign(property, set) };
+    const { svc } = make({ hostPayout: HostPayout.NONE });
+    Object.assign(svc as any, { flags, properties });
+    jest.spyOn(svc, 'tellOwners').mockResolvedValue(undefined);
+    return { property, all, restore: () => svc.adminDecide({ id: 's-1' } as any, 'f-0', { action: 'restore' } as any) };
+  }
+
+  it('after a review also ends an older decision to keep it down', async () => {
+    const { property, all, restore } = staff(FlagStatus.UNDER_REVIEW, [FlagStatus.UPHELD]);
+    await restore();
+    expect(property.status).toBe('published');
+    expect(all.map((f) => f.status)).toEqual([FlagStatus.CLEARED, FlagStatus.CLEARED]);
+  });
+
+  it('does not happen because a newer report came to nothing', async () => {
+    const { property, all, restore } = staff(FlagStatus.OPEN, [FlagStatus.UPHELD]);
+    await restore();
+    expect(property.status).toBe('inactive');
+    expect(all[1].status).toBe(FlagStatus.UPHELD);
+  });
+
+  it('after a second look waits for anything else that keeps it down', async () => {
+    const a = staff(FlagStatus.UPHELD, [FlagStatus.UNDER_REVIEW]);
+    await a.restore();
+    expect(a.property.status).toBe('inactive');
+    const b = staff(FlagStatus.UPHELD);
+    await b.restore();
+    expect(b.property.status).toBe('published');
   });
 });

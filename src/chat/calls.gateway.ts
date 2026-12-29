@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { HttpException, Logger } from '@nestjs/common';
 import { ConnectedSocket, MessageBody, OnGatewayDisconnect, SubscribeMessage, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { corsOrigin } from '@/config/origins.config';
 import { callServers } from './call-relay';
 import { CallsService } from './calls.service';
 import { ConversationService } from './conversation.service';
 import { MessageService } from './message.service';
+import { CHAT_SOCKET } from './socket-options';
 
 /** How long it rings before nobody has picked up. */
 const RING_MS = 35_000;
@@ -28,7 +28,7 @@ type Why = 'ended' | 'declined' | 'no_answer' | 'cancelled' | 'taken' | 'lost';
  * Puts two browsers through to each other over the chat connection. The sound itself never passes
  * through here. Calls being made are kept in memory: a restart ends them.
  */
-@WebSocketGateway({ cors: { origin: corsOrigin, credentials: true, methods: ['GET', 'POST'] }, namespace: 'chat', transports: ['websocket', 'polling'] })
+@WebSocketGateway(CHAT_SOCKET)
 export class CallsGateway implements OnGatewayDisconnect {
   @WebSocketServer()
   server: Server;

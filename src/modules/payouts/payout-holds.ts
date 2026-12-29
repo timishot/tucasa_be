@@ -28,17 +28,17 @@ const refundAsked = (booking: string) => `(
 export function holdSql(booking: string, user: string, viewing: string): string {
   const dispute = (status: string) => `EXISTS (SELECT 1 FROM "payment_disputes" hd WHERE hd."status" = '${status}'
        AND (hd."viewingId" = ${viewing} OR hd."paymentId" IN (SELECT hy."id" FROM "payments" hy WHERE hy."bookingId" = ${booking})))`;
-  const flag = `(SELECT hf."status"::text FROM "property_flags" hf JOIN "bookings" hb ON hb."propertyId" = hf."propertyId" WHERE hb."id" = ${booking} ORDER BY hf."createdAt" DESC LIMIT 1)`;
+  const flagged = (status: string) => `EXISTS (SELECT 1 FROM "property_flags" hf JOIN "bookings" hb ON hb."propertyId" = hf."propertyId" WHERE hb."id" = ${booking} AND hf."status"::text = '${status}')`;
   return `CASE
     WHEN EXISTS (SELECT 1 FROM "refund_cases" hc WHERE hc."bookingId" = ${booking} AND hc."status" = 'to_decide') OR ${refundAsked(booking)} THEN 'refund'
     WHEN ${dispute('open')} THEN 'dispute'
-    WHEN ${flag} = 'under_review' THEN 'taken_down'
+    WHEN ${flagged('under_review')} THEN 'taken_down'
     WHEN EXISTS (SELECT 1 FROM "user" hu WHERE hu."id" = ${user} AND hu."banned") THEN 'suspended'
     WHEN EXISTS (SELECT 1 FROM "bank_changes" hn WHERE hn."userId" = ${user} AND hn."status" = 'waiting') THEN 'bank'
     WHEN EXISTS (SELECT 1 FROM "bank_changes" hn WHERE hn."userId" = ${user} AND hn."status" = 'approved' AND hn."source" <> 'staff'
        AND hn."confirmedAt" > now() - interval '${NEW_ACCOUNT_HOURS} hours') THEN 'new_bank'
     WHEN ${dispute('lost')} THEN 'dispute_lost'
-    WHEN ${flag} = 'upheld' THEN 'kept_down'
+    WHEN ${flagged('upheld')} THEN 'kept_down'
   END`;
 }
 

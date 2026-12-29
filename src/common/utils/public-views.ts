@@ -71,7 +71,7 @@ export function toPublicProperty<T extends { landlord?: any; latitude?: any; lon
 }
 
 /** Staff's own notes on a home. Its landlord and agent don't get them. */
-const STAFF_ONLY = ['zoneId', 'verifiedBy', 'visitNudges', 'landlordNudges', 'ownFeePct', 'ownFeeWhy', 'ownFeeById', 'ownFeeAt', 'papers'];
+const STAFF_ONLY = ['zoneId', 'verifiedBy', 'visitNudges', 'landlordNudges', 'ownFeePct', 'ownFeeWhy', 'ownFeeById', 'ownFeeAt', 'papers', 'checkedPin', 'newPhotos'];
 /** What a landlord told TuCasa when they asked us to list a home. Not for their agent. */
 const LANDLORD_ONLY = ['listForMe', 'yesTextedAt', 'yesHow'];
 

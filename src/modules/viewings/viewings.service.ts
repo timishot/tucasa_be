@@ -190,11 +190,11 @@ export class ViewingsService {
     };
   }
 
-  /** The home's flag while it's open, or for 30 days after the decision. */
+  /** The home's flag while it's open, or for 30 days after the decision. One that found nothing doesn't hide one that keeps the home down. */
   private async latestFlag(propertyId: string) {
-    const flag = await this.flags.findOne({ where: { propertyId }, order: { createdAt: 'DESC' } });
-    const open = flag?.status === FlagStatus.OPEN || flag?.status === FlagStatus.UNDER_REVIEW;
-    return flag && (open || (flag.decidedAt && Date.now() - flag.decidedAt.getTime() < 30 * DAY)) ? flag : null;
+    const flags = await this.flags.find({ where: { propertyId }, order: { createdAt: 'DESC' } });
+    const shown = flags.filter((f) => f.status === FlagStatus.OPEN || f.status === FlagStatus.UNDER_REVIEW || (f.decidedAt && Date.now() - f.decidedAt.getTime() < 30 * DAY));
+    return shown.find((f) => f.status !== FlagStatus.CLEARED) ?? shown[0] ?? null;
   }
 
   /** What the landlord and agent may know about it: never who reported them, or the staff's notes. */
@@ -1190,7 +1190,11 @@ export class ViewingsService {
       await this.closeBooked(property.id);
     } else if (dto.action === 'restore') {
       // Only a home we took down goes back up; a landlord may have hidden it themselves.
-      if (flag.status === FlagStatus.UNDER_REVIEW) list(PropertyStatus.PUBLISHED);
+      if (flag.status === FlagStatus.UNDER_REVIEW) {
+        list(PropertyStatus.PUBLISHED);
+        // Staff put it back up, so an older decision to keep it down is over too.
+        await this.flags.update({ propertyId: property.id, status: FlagStatus.UPHELD }, { status: FlagStatus.CLEARED });
+      }
       flag.status = FlagStatus.CLEARED;
       // A missed visit staff are still looking into stays on hold.
       const settled = { propertyId: property.id, hostPayout: HostPayout.HELD };
@@ -1240,10 +1244,13 @@ export class ViewingsService {
       flag.status = FlagStatus.CLEARED;
       flag.decidedAt = new Date();
       flag.settledKobo = flag.settledCount = 0;
-      if (property.status === PropertyStatus.INACTIVE) await this.properties.update({ id: property.id }, { status: PropertyStatus.PUBLISHED });
     }
     const saved = await this.flags.save(flag);
-    if (dto.action === 'restore') void this.tellOwners(property.id, `${home} is live again`, ["We looked again and agree with you. Tenants can find and book it."]);
+    // Something else may still be keeping it down.
+    const stillDown = dto.action === 'restore' && (await takenDownHomes(this.flags.manager, [property.id])).size > 0;
+    if (dto.action === 'restore' && !stillDown && property.status === PropertyStatus.INACTIVE) await this.properties.update({ id: property.id }, { status: PropertyStatus.PUBLISHED });
+    if (stillDown) void this.tellOwners(property.id, `We've looked at ${home} again`, ['We agree with you about this one, but the home stays down while we look into something else.']);
+    else if (dto.action === 'restore') void this.tellOwners(property.id, `${home} is live again`, ["We looked again and agree with you. Tenants can find and book it."]);
     else void this.tellOwners(property.id, `${home} stays down`, ["We looked again and our decision hasn't changed."]);
     return saved;
   }

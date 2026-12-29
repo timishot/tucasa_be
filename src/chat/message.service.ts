@@ -381,6 +381,9 @@ import {
 import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { ConversationService } from './conversation.service';
 
+/** Messages in one page of a chat. */
+const MOST_AT_ONCE = 100;
+
 @Injectable()
 export class MessageService {
   constructor(
@@ -437,12 +440,14 @@ export class MessageService {
     page: number = 1,
     limit: number = 50,
   ): Promise<{ messages: Message[]; total: number }> {
+    const at = Math.max(1, Math.floor(Number(page)) || 1);
+    const most = Math.min(MOST_AT_ONCE, Math.max(1, Math.floor(Number(limit)) || 50));
     const [messages, total] = await this.messageRepository.findAndCount({
       where: { conversationId },
       relations: ['sender'],
       order: { createdAt: 'DESC' },
-      skip: (page - 1) * limit,
-      take: limit,
+      skip: (at - 1) * most,
+      take: most,
     });
 
     // Mark messages as delivered

@@ -5,7 +5,7 @@ import { FileFieldsInterceptor, FilesInterceptor } from '@nestjs/platform-expres
 import { ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AllowAnonymous, Roles } from '@thallesp/nestjs-better-auth';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
-import { AnswerPinDto, AskForChangesDto, BookForHomeDto, CallOffVisitDto, DayOffDto, MissedSiteVisitDto, PlaceVisitDto, RecordVisitDto, TurnDownHomeDto, VisitBankDto, VisitIdDto, WeeklyTimesDto } from '@/common/dto/site-visit.dto';
+import { AnswerAddressDto, AnswerPinDto, SeenPhotosDto, AskForChangesDto, BookForHomeDto, CallOffVisitDto, DayOffDto, MissedSiteVisitDto, PlaceVisitDto, RecordVisitDto, TurnDownHomeDto, VisitBankDto, VisitIdDto, WeeklyTimesDto } from '@/common/dto/site-visit.dto';
 import { Role } from '@/common/enums/role.enum';
 import { MAX_ID_FILE_BYTES, type UploadedDocument } from '@/common/utils/file-type';
 import { Users } from '@database/entities';
@@ -249,6 +249,24 @@ export class VisitDeskController {
   @HttpCode(200)
   answerPin(@CurrentUser() user: Users, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AnswerPinDto) {
     return this.review.answerPin(user, id, dto.yes);
+  }
+
+  @Get('homes/changed')
+  @ApiOperation({ summary: 'Checked homes with a new address or new photos' })
+  changedHomes(@CurrentUser() user: Users) {
+    return this.review.changedHomes(user);
+  }
+
+  @Post('homes/:id/address')
+  @HttpCode(200)
+  answerAddress(@CurrentUser() user: Users, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AnswerAddressDto) {
+    return this.review.answerAddress(user, id, dto);
+  }
+
+  @Post('homes/:id/photos-seen')
+  @HttpCode(200)
+  photosSeen(@CurrentUser() user: Users, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SeenPhotosDto) {
+    return this.review.photosSeen(user, id, dto.at);
   }
 
   @Get('homes/:id')

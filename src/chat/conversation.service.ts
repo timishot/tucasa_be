@@ -1,20 +1,28 @@
 // chat/conversation.service.ts
 import {
+  BadRequestException,
   ForbiddenException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { IsNull, MoreThan, Repository } from 'typeorm';
 import { Conversation } from '@database/entities/message/conversation.entity';
 import { CreateConversationDto } from '@/common/dto/message.dto';
-import { Property } from '@database/entities/property/property.entity';
+import { Property, PropertyStatus } from '@database/entities/property/property.entity';
+import { Viewing } from '@database/entities/viewing/viewing.entity';
 import { Booking, BookingStatus } from '@database/entities/booking/booking.entity';
 import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 import { personName } from '@/common/utils/format';
 import { OwnTenantsService } from '@/modules/tenants/own-tenants.service';
 import { ChatReader } from './chat-reader.entity';
 import { AgentsService } from '@/modules/agents/agents.service';
+
+/** New chats one person can start in 24 hours. */
+const NEW_CHATS_A_DAY = 50;
+
+type Side = 'landlord' | 'agent' | 'lister' | null;
 
 @Injectable()
 export class ConversationService {
@@ -35,17 +43,55 @@ export class ConversationService {
   /**
    * Tenants finish their checks before they write to landlords and agents.
    * Someone who has paid for the home can always reach whoever looks after it.
+   * Landlords and agents asking about a home that isn't theirs do the same checks.
    */
   async assertMayWrite(userId: string, propertyId?: string | null): Promise<void> {
-    const { missing } = await this.identity.missing(userId);
+    const { missing } = await this.identity.missingToAsk(userId);
     if (!missing.length) return;
+    if (propertyId && (await this.sideOf(propertyId, userId))) return;
     if (
       propertyId &&
       ((await this.bookingRepository.exists({ where: { userId, propertyId, status: BookingStatus.COMPLETED } })) ||
         (await this.ownTenants.livesIn(userId, propertyId)))
     )
       return;
-    await this.identity.assertReady(userId, 'message landlords and agents');
+    await this.identity.assertReadyToAsk(userId, 'message landlords and agents');
+  }
+
+  /** What this person is to a home: its landlord, the agent who works on it, the agent who listed it, or nobody. */
+  private async sideOf(propertyId: string, userId: string): Promise<Side> {
+    const home = await this.propertyRepository.findOne({ where: { id: propertyId }, relations: ['landlord'], select: { id: true, listedById: true, landlord: { id: true, userId: true } } });
+    if (home?.landlord?.userId === userId) return 'landlord';
+    if ((await this.agents.homesOf(userId)).includes(propertyId)) return 'agent';
+    return home?.listedById === userId ? 'lister' : null;
+  }
+
+  /** They asked to rent it, booked an inspection there, or live there. */
+  private async knowsHome(userId: string, propertyId: string): Promise<boolean> {
+    return (
+      (await this.bookingRepository.exists({ where: { userId, propertyId } })) ||
+      (await this.bookingRepository.manager.exists(Viewing, { where: { tenantId: userId, propertyId } })) ||
+      (await this.ownTenants.livesIn(userId, propertyId))
+    );
+  }
+
+  /**
+   * A chat about a home is between someone who runs it and someone who can see it. Whoever runs
+   * it can only start one with people who already have something to do with the home.
+   */
+  private async assertConnected(me: string, other: string, propertyId: string): Promise<void> {
+    if (me === other) throw new BadRequestException("You can't message yourself");
+    const [mine, theirs] = [await this.sideOf(propertyId, me), await this.sideOf(propertyId, other)];
+    // The agent who listed it may have stopped since, so that only lets them reach its landlord.
+    const runs = (s: Side) => s === 'landlord' || s === 'agent';
+    if (mine && theirs) return;
+    if (runs(mine) && (await this.knowsHome(other, propertyId))) return;
+    if (runs(theirs)) {
+      const home = await this.propertyRepository.findOne({ where: { id: propertyId }, relations: ['landlord', 'landlord.user'] });
+      if (home?.status === PropertyStatus.PUBLISHED && !home.removedAt && !home.landlord?.user?.banned) return;
+      if (await this.knowsHome(me, propertyId)) return;
+    }
+    throw new ForbiddenException("You can't start a chat with this person about this home");
   }
 
   /**
@@ -85,6 +131,7 @@ export class ConversationService {
     userId: string,
     data: CreateConversationDto,
   ): Promise<Conversation & { answeredBy: { id: string; name: string | null } | null }> {
+    if (!(await this.between(userId, data.participantTwoId, { propertyId: data.propertyId, itemId: null }))) await this.assertConnected(userId, data.participantTwoId, data.propertyId);
     await this.assertMayWrite(userId, data.propertyId);
     const agent = await this.agentAnswersInstead(data.propertyId, userId, data.participantTwoId);
     if (agent) {
@@ -105,6 +152,18 @@ export class ConversationService {
     return this.propertyRepository.exists({ where: { id: propertyId, landlord: { userId } } });
   }
 
+  /** The chat these two already have about a home or an item. */
+  private between(a: string, b: string, { propertyId, itemId }: { propertyId: string | null; itemId: string | null }) {
+    // An undefined value would drop the condition and match any chat they have.
+    const about = { propertyId: propertyId ?? IsNull(), itemId: itemId ?? IsNull() };
+    return this.conversationRepository.findOne({
+      where: [
+        { participantOneId: a, participantTwoId: b, ...about },
+        { participantOneId: b, participantTwoId: a, ...about },
+      ],
+    });
+  }
+
   /** The chat between two people about a home or an item, started if they don't have one. */
   async createOrGet(data: {
     participantOneId: string;
@@ -115,18 +174,12 @@ export class ConversationService {
     const { participantOneId, participantTwoId } = data;
     const propertyId = data.propertyId ?? null;
     const itemId = data.itemId ?? null;
-    // An undefined value would drop the condition and match any chat they have.
-    const about = { propertyId: propertyId ?? IsNull(), itemId: itemId ?? IsNull() };
-    const find = () =>
-      this.conversationRepository.findOne({
-        where: [
-          { participantOneId, participantTwoId, ...about },
-          { participantOneId: participantTwoId, participantTwoId: participantOneId, ...about },
-        ],
-      });
+    const find = () => this.between(participantOneId, participantTwoId, { propertyId, itemId });
 
     const existing = await find();
     if (existing) return existing;
+    const today = await this.conversationRepository.count({ where: { participantOneId, createdAt: MoreThan(new Date(Date.now() - 86_400_000)) } });
+    if (today >= NEW_CHATS_A_DAY) throw new HttpException("You've started a lot of chats today. Try again tomorrow.", 429);
     try {
       return await this.conversationRepository.save(
         this.conversationRepository.create({ participantOneId, participantTwoId, propertyId, itemId, isActive: true }),
