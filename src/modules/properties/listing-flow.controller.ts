@@ -112,6 +112,14 @@ export class ListingFlowController {
     return this.flow.cancelPin(id);
   }
 
+  @Delete(':id/new-address')
+  @Roles([Role.LANDLORD])
+  @OwnsProperty('property', 'id')
+  @ApiOperation({ summary: 'Keep the old address' })
+  cancelAddress(@Param('id', ParseUUIDPipe) id: string) {
+    return this.flow.cancelAddress(id);
+  }
+
   // ─── TuCasa lists it for them ────────────────────────────
 
   @Post('for-me')

@@ -5,10 +5,12 @@ import type { Property } from '@entities/property/property.entity';
 
 type Where = Pick<Property, 'address' | 'street' | 'flat' | 'state'>;
 
+/** Small letters, whole words, no punctuation. */
+export const tidyAddress = (s?: string | null) => (s ?? '').toLowerCase().replace(/\bst\b/g, 'street').replace(/\brd\b/g, 'road').replace(/[^a-z0-9]+/g, ' ').trim();
+
 /** "14 oluwatuyi street|flat 3|ondo", so the same place is caught however it's typed. */
 export function addressKey(h: Where): string {
-  const tidy = (s?: string | null) => (s ?? '').toLowerCase().replace(/\bst\b/g, 'street').replace(/\brd\b/g, 'road').replace(/[^a-z0-9]+/g, ' ').trim();
-  return [h.street || h.address, h.flat, h.state?.replace(/ state$/i, '')].map(tidy).join('|');
+  return [h.street || h.address, h.flat, h.state?.replace(/ state$/i, '')].map(tidyAddress).join('|');
 }
 
 export async function assertNotBlocked(em: EntityManager, home: Where): Promise<void> {

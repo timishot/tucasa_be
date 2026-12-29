@@ -55,6 +55,8 @@ export class HomePageService {
       },
       removedAt: p.removedAt,
       newPin: p.newPin && { latitude: p.newPin.latitude, longitude: p.newPin.longitude, meters: p.newPin.meters, movedAt: p.newPin.movedAt, nearby: p.newPin.nearby ?? null },
+      newAddress: p.newAddress && { ...p.newAddress, byId: undefined },
+      newPhotos: p.newPhotos && { ...p.newPhotos, byId: undefined },
       listForMe: p.listForMe && { filledAt: p.filledAt, askedAt: p.listForMe.askedAt },
       forYesSince: p.forYesSince,
       inspectionFeeKobo: settings?.feeKobo ?? null,

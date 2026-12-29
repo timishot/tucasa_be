@@ -19,6 +19,7 @@ import {
   type IdentitySide,
 } from '@entities/auth/identity-check.entity';
 import { AgentKind, AgentProfile, AgentStatus } from '@entities/agent/agent-profile.entity';
+import { LandlordVerification, VerificationStatus } from '@entities/landlord/landlord-verification.entity';
 import { NAME_LOCKED } from '@/common/utils/name-lock';
 import { ListIdentityChecksDto, RejectIdentityCheckDto } from '@/common/dto/identity-check.dto';
 import { agentSiteUrl } from '@/common/utils/site';
@@ -142,7 +143,29 @@ export class IdentityCheckService {
   async missing(userId: string): Promise<{ missing: MissingCheck[]; idBeingChecked: boolean }> {
     const user = await this.userOrFail(userId);
     if (user.role !== Role.TENANT) return { missing: [], idBeingChecked: false };
-    const check = await this.checks.findOne({ where: { userId } });
+    return this.missingFor(user);
+  }
+
+  /**
+   * The same for anyone asking about a home that isn't theirs. Choosing "landlord" or "agent" at
+   * sign-up doesn't skip the checks; having passed their own does.
+   */
+  async missingToAsk(userId: string): Promise<{ missing: MissingCheck[]; idBeingChecked: boolean }> {
+    const user = await this.userOrFail(userId);
+    if (user.role === Role.ADMIN) return { missing: [], idBeingChecked: false };
+    const asTenant = await this.missingFor(user);
+    if (user.role === Role.TENANT || !asTenant.missing.length) return asTenant;
+    const own = await this.dataSource.getRepository(LandlordVerification).findOne({ where: { landlord: { userId } } });
+    const idDone = own?.identityVerificationStatus === VerificationStatus.VERIFIED || (await this.sentWithApplication(user)) === AgentStatus.ACTIVE;
+    const phoneDone = own?.phoneVerificationStatus === VerificationStatus.VERIFIED;
+    return {
+      missing: asTenant.missing.filter((m) => !(m === 'id' && idDone) && !(m === 'phone' && phoneDone)),
+      idBeingChecked: asTenant.idBeingChecked || (own?.identityVerificationStatus === VerificationStatus.PENDING && !!own.identityDocumentUrl),
+    };
+  }
+
+  private async missingFor(user: Users): Promise<{ missing: MissingCheck[]; idBeingChecked: boolean }> {
+    const check = await this.checks.findOne({ where: { userId: user.id } });
     const missing: MissingCheck[] = [];
     if (!user.emailVerified) missing.push('email');
     if (!user.phoneNumberVerified) missing.push('phone');
@@ -152,7 +175,15 @@ export class IdentityCheckService {
 
   /** Stops a tenant who hasn't finished their checks. `doing` ends the sentence "before you …". */
   async assertReady(userId: string, doing: string): Promise<void> {
-    const { missing, idBeingChecked } = await this.missing(userId);
+    this.stopIf(await this.missing(userId), doing);
+  }
+
+  /** The same, for anyone asking about a home that isn't theirs. */
+  async assertReadyToAsk(userId: string, doing: string): Promise<void> {
+    this.stopIf(await this.missingToAsk(userId), doing);
+  }
+
+  private stopIf({ missing, idBeingChecked }: { missing: MissingCheck[]; idBeingChecked: boolean }, doing: string) {
     if (missing.length)
       throw new ForbiddenException({
         statusCode: 403,

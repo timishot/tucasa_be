@@ -5,7 +5,7 @@ import { Users } from '@database/entities';
 import { AgentAssignment, AssignmentStatus } from '@entities/agent/agent-assignment.entity';
 import { Property, PropertyStatus as P } from '@entities/property/property.entity';
 import { OPEN_VISIT, SiteVisit, SiteVisitStatus as S } from '@entities/site-visit/site-visit.entity';
-import type { AskForChangesDto, TurnDownHomeDto } from '@/common/dto/site-visit.dto';
+import type { AnswerAddressDto, AskForChangesDto, TurnDownHomeDto } from '@/common/dto/site-visit.dto';
 import { personName } from '@/common/utils/format';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { theHome } from '@/modules/notifications/notification-words';
@@ -122,7 +122,7 @@ export class HomeReviewService {
   }
 
   private async decide(id: string, changes: Partial<Property>) {
-    const done = await this.homes.update({ id, status: P.PENDING }, changes as object);
+    const done = await this.homes.update({ id, status: P.PENDING }, { ...changes, forYesSince: null, filledAt: null } as object);
     if (!done.affected) throw new ConflictException('Someone has already decided on this home. Reload the page.');
   }
 
@@ -149,10 +149,57 @@ export class HomeReviewService {
     const me = await this.staff.must(user, 'home_checks', home.zoneId);
     if (!home.newPin) throw new ConflictException('This pin has already been answered. Reload the page.');
     const { latitude, longitude, meters, nearby } = home.newPin;
-    await this.homes.update(id, { newPin: null, ...(yes && { latitude, longitude, ...(nearby && { nearby }) }) });
+    await this.homes.update(id, { newPin: null, ...(yes && { latitude, longitude, checkedPin: { latitude, longitude }, ...(nearby && { nearby }) }) });
     void this.notices.pinAnswered(home, yes);
     await this.staff.log(me, { did: yes ? `Moved the pin ${meters} m` : 'Kept the old pin', itemType: 'home', itemId: id, item: theHome(home), zoneId: home.zoneId });
     return { moved: yes };
+  }
+
+  // ─── New addresses and photos ────────────────────────────
+
+  /** Checked homes whose landlord changed the address or added photos, oldest first. */
+  async changedHomes(user: Users) {
+    const seen = zonesSeen(await this.staff.must(user, 'home_checks'));
+    const inZones = { removedAt: IsNull(), ...(seen && { zoneId: In(seen) }) };
+    const rows = await this.homes.find({ where: [{ newAddress: Not(IsNull()), ...inZones }, { newPhotos: Not(IsNull()), ...inZones }], relations: ['landlord', 'landlord.user'] });
+    const brief = (p: Property) => ({ id: p.id, status: p.status, title: p.title, listingType: p.listingType, address: p.address, street: p.street, lga: p.lga, state: p.state, landlord: personName(p.landlord.user) });
+    const oldest = (a: { at: string }, b: { at: string }) => a.at.localeCompare(b.at);
+    return {
+      addresses: rows.filter((p) => p.newAddress).map((p) => ({ ...brief(p), at: p.newAddress!.movedAt })).sort(oldest),
+      photos: rows.filter((p) => p.newPhotos).map((p) => ({ ...brief(p), at: p.newPhotos!.at, photos: p.newPhotos!.photos.length, videos: p.newPhotos!.videos.length })).sort(oldest),
+    };
+  }
+
+  private async changed(user: Users, id: string) {
+    const home = await this.homes.findOne({ where: { id }, relations: ['landlord', 'landlord.user'] });
+    if (!home || home.removedAt) throw new NotFoundException('Home not found');
+    return { home, me: await this.staff.must(user, 'home_checks', home.zoneId) };
+  }
+
+  /** Saves an answer, unless the landlord changed it again since staff looked. */
+  private async answer(id: string, column: 'newAddress' | 'newPhotos', key: 'movedAt' | 'at', at: string, set: object) {
+    const done = await this.homes.createQueryBuilder().update().set(set).where(`"id" = :id AND "${column}"->>'${key}' = :at`, { id, at }).execute();
+    if (!done.affected) throw new ConflictException('This has changed since you opened it. Reload the page.');
+  }
+
+  async answerAddress(user: Users, id: string, { yes, at }: AnswerAddressDto) {
+    const { home, me } = await this.changed(user, id);
+    if (!home.newAddress) throw new ConflictException('This address has already been answered. Reload the page.');
+    const { movedAt: _at, byId: _by, ...next } = home.newAddress;
+    const zone = yes ? await this.listings.mustBeOpen(next as Property, 'Keep the current address for now.') : null;
+    await this.answer(id, 'newAddress', 'movedAt', at, { newAddress: null, ...(zone && { ...next, zoneId: zone.id }) });
+    void this.notices.addressAnswered(home, yes);
+    await this.staff.log(me, { did: yes ? 'Accepted the new address' : 'Kept the old address', itemType: 'home', itemId: id, item: theHome(home), zoneId: home.zoneId });
+    return { changed: yes };
+  }
+
+  /** Someone looked at the new photos and they're fine. */
+  async photosSeen(user: Users, id: string, at: string) {
+    const { home, me } = await this.changed(user, id);
+    if (!home.newPhotos) throw new ConflictException('Someone has already checked these photos. Reload the page.');
+    await this.answer(id, 'newPhotos', 'at', at, { newPhotos: null });
+    await this.staff.log(me, { did: 'Checked the new photos', itemType: 'home', itemId: id, item: theHome(home), zoneId: home.zoneId });
+    return { checked: true };
   }
 
   /** Homes waiting for TuCasa in my zones, with where each one is up to. */

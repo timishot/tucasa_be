@@ -21,6 +21,10 @@ export const toBeListed = (p: Pick<Waiting, 'status' | 'listForMe' | 'filledAt'>
 /** A home TuCasa still has to see or fill in, or one its landlord is still looking at. */
 export const waitsForVisit = (p: Waiting) => !p.removedAt && (p.status === PropertyStatus.PENDING || (p.status === PropertyStatus.DRAFT && !!p.forLandlordSince) || toBeListed(p));
 
+/** We saw it, but it has to be seen again since. */
+const outOfDate = (v: Pick<SiteVisit, 'status' | 'endedAt'>, p: Pick<Property, 'changesNeedVisit' | 'changesAskedAt'>) =>
+  v.status === S.DONE && p.changesNeedVisit && !(v.endedAt && p.changesAskedAt && v.endedAt > p.changesAskedAt);
+
 /** Support asked for another look at a home that's already live. */
 export const stillWanted = (v: Pick<SiteVisit, 'kind' | 'property'>) =>
   v.kind === 'again' ? !v.property!.removedAt && [PropertyStatus.PUBLISHED, PropertyStatus.RENTED, PropertyStatus.INACTIVE].includes(v.property!.status) : waitsForVisit(v.property!);
@@ -54,8 +58,9 @@ export class SiteVisitsService {
     throw new NotFoundException('Home not found');
   }
 
-  private latest(propertyId: string): Promise<SiteVisit | null> {
-    return this.visits.findOne({ where: ARRANGED.map((x) => ({ ...x, propertyId })), order: { createdAt: 'DESC' } });
+  private async latest(home: Property): Promise<SiteVisit | null> {
+    const v = await this.visits.findOne({ where: ARRANGED.map((x) => ({ ...x, propertyId: home.id })), order: { createdAt: 'DESC' } });
+    return v && outOfDate(v, home) ? null : v;
   }
 
   private async zoneOf(home: Property) {
@@ -101,7 +106,7 @@ export class SiteVisitsService {
   /** Everything the visit pages need for one home. */
   async forHome(user: Users, propertyId: string) {
     const { home, side, agentId } = await this.mine(user, propertyId);
-    const v = await this.latest(propertyId);
+    const v = await this.latest(home);
     const minutes = v && OPEN_VISIT.includes(v.status) ? v.minutes : visitFor(home).minutes;
     const zone = await this.zoneOf(home).catch(() => null);
     const waits = waitsForVisit(home);
@@ -140,13 +145,13 @@ export class SiteVisitsService {
   /** The newest visit of each of these homes, for lists. */
   async briefly(propertyIds: string[]) {
     if (!propertyIds.length) return {};
-    const rows = await this.visits.find({ where: ARRANGED.map((x) => ({ ...x, propertyId: In(propertyIds) })), order: { createdAt: 'ASC' } });
+    const rows = await this.visits.find({ where: ARRANGED.map((x) => ({ ...x, propertyId: In(propertyIds) })), order: { createdAt: 'ASC' }, relations: ['property'] });
     const people = await this.staff.people([...new Set(rows.map((v) => v.staffId).filter((x): x is string => !!x))]);
     const names = new Map(people.map((p) => [p.userId, personName(p.user)]));
     return Object.fromEntries(
       rows.map((v) => [
         v.propertyId,
-        { id: v.id, status: v.status, startsAt: v.startsAt, suggestedDay: v.suggestedDay, suggestedPart: v.suggestedPart, who: v.staffId ? names.get(v.staffId) ?? null : null, onTheWayAt: v.onTheWayAt },
+        outOfDate(v, v.property!) ? null : { id: v.id, status: v.status, startsAt: v.startsAt, suggestedDay: v.suggestedDay, suggestedPart: v.suggestedPart, who: v.staffId ? names.get(v.staffId) ?? null : null, onTheWayAt: v.onTheWayAt },
       ]),
     );
   }

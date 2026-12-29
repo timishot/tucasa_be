@@ -289,28 +289,26 @@ import {
   OnGatewayConnection,
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
-import { Server, Socket } from 'socket.io';
-import { Logger } from '@nestjs/common';
+import type { Namespace, Server, Socket } from 'socket.io';
+import { Logger, type OnModuleDestroy } from '@nestjs/common';
+import { DataSource } from 'typeorm';
 import { AuthService } from '@thallesp/nestjs-better-auth';
 import { fromNodeHeaders } from 'better-auth/node';
 import { ChatViewers } from './chat-viewers';
 import { MessageService } from './message.service';
 import { ConversationService } from './conversation.service';
-import { corsOrigin } from '@/config/origins.config';
+import { Pace, tidyMessage } from './message-rules';
+import { CHAT_SOCKET } from './socket-options';
 
-@WebSocketGateway({
-  cors: {
-    // Same origins as the HTTP API (see main.ts). Sockets authenticate with
-    // the session cookie, so production must not reflect arbitrary origins.
-    origin: corsOrigin,
-    credentials: true,
-    methods: ['GET', 'POST'],
-  },
-  namespace: 'chat',
-  transports: ['websocket', 'polling'],
-})
+/** How often we check that everyone connected is still logged in. */
+const CHECK_EVERY_MS = 15_000;
+const MESSAGES_A_MINUTE = 40;
+/** Typing, reading and opening chats: far more than anyone does by hand. */
+const EVENTS_A_MINUTE = 400;
+
+@WebSocketGateway(CHAT_SOCKET)
 export class ChatGateway
-  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy
 {
   @WebSocketServer()
   server: Server;
@@ -318,13 +316,40 @@ export class ChatGateway
   private readonly logger = new Logger(ChatGateway.name);
   private userSockets: Map<string, string[]> = new Map();
   private conversationRooms: Map<string, Set<string>> = new Map();
+  private readonly sends = new Pace(MESSAGES_A_MINUTE);
+  private readonly events = new Pace(EVENTS_A_MINUTE);
+  private checking?: NodeJS.Timeout;
 
   constructor(
     private messageService: MessageService,
     private conversationService: ConversationService,
     private authService: AuthService,
     private viewers: ChatViewers,
+    private ds: DataSource,
   ) {}
+
+  /** Closes the connection of anyone who was suspended, logged out or removed since they connected. */
+  async dropLoggedOut() {
+    this.sends.forget();
+    this.events.forget();
+    // With a namespace, Nest hands us the namespace rather than the whole server.
+    const open = [...(this.server as unknown as Namespace).sockets.values()].filter((c) => c.data.sessionId);
+    if (!open.length) return;
+    try {
+      const rows: { id: string }[] = await this.ds.query(
+        `SELECT s."id" FROM "session" s JOIN "user" u ON u."id" = s."userId" WHERE s."id" = ANY($1::uuid[]) AND u."banned" IS NOT TRUE`,
+        [[...new Set(open.map((c) => c.data.sessionId as string))]],
+      );
+      const good = new Set(rows.map((r) => r.id));
+      for (const c of open) if (!good.has(c.data.sessionId)) c.disconnect(true);
+    } catch (err) {
+      this.logger.warn(`Could not check who is still logged in: ${err.message}`);
+    }
+  }
+
+  onModuleDestroy() {
+    clearInterval(this.checking);
+  }
 
   /** Tells both people in a chat, and the landlord reading it along, who has it open. */
   private async sayWhoIsViewing(conversationId: string) {
@@ -347,7 +372,9 @@ export class ChatGateway
     return client.data?.userId;
   }
 
-  afterInit(server: Server) {
+  afterInit() {
+    this.checking = setInterval(() => void this.dropLoggedOut(), CHECK_EVERY_MS);
+    this.checking.unref();
     this.logger.log('✅ Chat WebSocket server initialized on namespace /chat');
   }
 
@@ -355,11 +382,13 @@ export class ChatGateway
     // Identity comes from the better-auth session cookie sent with the
     // handshake, never from client-supplied fields (auth.userId / query).
     let userId: string | undefined;
+    let sessionId: string | undefined;
     try {
       const session = await this.authService.api.getSession({
         headers: fromNodeHeaders(client.handshake.headers),
       });
       userId = session?.user?.id;
+      sessionId = session?.session?.id;
     } catch (err) {
       this.logger.warn(
         `Session lookup failed for ${client.id}: ${err.message}`,
@@ -376,6 +405,11 @@ export class ChatGateway
     }
 
     client.data.userId = userId;
+    client.data.sessionId = sessionId;
+    const me = userId;
+    client.use((_event, next) => {
+      if (this.events.take(me)) next();
+    });
     this.logger.log(`🔌 Client connected: ${client.id}, userId: ${userId}`);
 
     const existingSockets = this.userSockets.get(userId) || [];
@@ -447,6 +481,9 @@ export class ChatGateway
         return;
       }
 
+      if (!this.sends.take(userId)) throw new Error("You're sending messages too fast. Wait a minute, then try again.");
+      const { content, attachments } = tidyMessage(data);
+
       const conversation = await this.conversationService.findForParticipant(
         data.conversationId,
         userId,
@@ -479,8 +516,8 @@ export class ChatGateway
       const message = await this.messageService.createMessage({
         conversationId: data.conversationId,
         senderId: userId,
-        content: data.content,
-        attachments: data.attachments,
+        content,
+        attachments,
       });
 
       const receiverId =
@@ -494,7 +531,7 @@ export class ChatGateway
 
       await this.conversationService.updateLastMessage(
         data.conversationId,
-        data.content || '📎 Attachment',
+        content || '📎 Attachment',
         new Date(),
       );
 

@@ -74,14 +74,37 @@ export interface HomePapers {
   addedAt: string;
 }
 
-export interface NewPin {
+export interface Pin {
   latitude: number;
   longitude: number;
+}
+
+export interface NewPin extends Pin {
   meters: number;
   movedAt: string;
   byId: string;
   /** The walks from the new spot. They go live with it. */
   nearby?: { name: string; minutes: number }[] | null;
+}
+
+/** Where a landlord says a checked home is now. Tenants see the old address until TuCasa says yes. */
+export interface NewAddress {
+  address: string | null;
+  street: string | null;
+  flat: string | null;
+  lga: string | null;
+  state: string | null;
+  zipCode: string | null;
+  movedAt: string;
+  byId: string;
+}
+
+/** Photos and videos added to a checked home that nobody at TuCasa has looked at yet. */
+export interface NewPhotos {
+  photos: string[];
+  videos: string[];
+  at: string;
+  byId: string;
 }
 
 export interface AgentChange {
@@ -309,6 +332,20 @@ export class Property {
   /** The gate moved on a home TuCasa already checked. Tenants see the old spot until Ops looks. */
   @Column({ type: 'jsonb', nullable: true })
   newPin: NewPin | null;
+
+  /** Where the pin was when TuCasa last checked it. */
+  @Column({ type: 'jsonb', nullable: true })
+  checkedPin: Pin | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  newAddress: NewAddress | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  newPhotos: NewPhotos | null;
+
+  /** Its landlord changed the address, pin, photos or rooms after TuCasa filled it in, so a yes sends it to staff first. */
+  @Column({ type: 'timestamptz', nullable: true })
+  editedAfterFillAt: Date | null;
 
   /** What its landlord says about light, heavy rain and water. Tenants read it through /properties/:id/living. */
   @Column({ type: 'jsonb', nullable: true })

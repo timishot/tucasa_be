@@ -210,6 +210,17 @@ export class TurnDownHomeDto {
   message: string;
 }
 
+/** `at` is the change staff looked at, so a newer one isn't answered unseen. */
+export class SeenPhotosDto {
+  @IsISO8601()
+  at: string;
+}
+
+export class AnswerAddressDto extends SeenPhotosDto {
+  @IsBoolean()
+  yes: boolean;
+}
+
 export class AnswerPinDto {
   @IsBoolean()
   yes: boolean;

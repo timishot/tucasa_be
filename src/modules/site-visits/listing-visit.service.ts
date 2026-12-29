@@ -229,7 +229,8 @@ export class ListingVisitService {
     if (!homes.length) return "None of your homes is waiting for a yes. Open TuCasa to see them.";
     if (homes.length > 1) return `You have ${homes.length} homes waiting. Say yes to each one on TuCasa: ${siteUrl()}/landlord/listings`;
     try {
-      await this.forMe.sayYes(homes[0], 'text');
+      const home = await this.forMe.sayYes(homes[0], 'text');
+      if (home.status !== PropertyStatus.PUBLISHED) return `Thank you. You changed ${theHome(home)} after our visit, so TuCasa checks it again before it goes live.`;
       return `Thank you. ${theHome(homes[0]).replace(/^./, (c) => c.toUpperCase())} is live on TuCasa now.`;
     } catch {
       return `We couldn't put it live yet. Open TuCasa to see why: ${siteUrl()}/landlord/listings/${homes[0].id}`;

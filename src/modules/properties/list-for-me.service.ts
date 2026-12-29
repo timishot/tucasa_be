@@ -12,7 +12,7 @@ import { MailService } from '@/modules/mail/mail.service';
 import { capital, theHome } from '@/modules/notifications/notification-words';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 import { StaffService } from '@/modules/staff/staff.service';
-import { ListingFlowService } from './listing-flow.service';
+import { ListingFlowService, NO_YES_NEEDED } from './listing-flow.service';
 
 /** Enough for anyone, and it keeps one person from filling everybody's week. */
 const MOST_AT_ONCE = 5;
@@ -77,18 +77,38 @@ export class ListForMeService {
     return this.sayYes(home, 'site');
   }
 
-  /** The landlord said yes: TuCasa has already seen it, so it goes live now. */
+  /** The landlord said yes: TuCasa has already seen it, so it goes live now, unless they changed it since. */
   async sayYes(home: Property, how: 'site' | 'text' | 'call'): Promise<Property> {
     if (!home.forYesSince) throw new ConflictException("This home isn't waiting for a yes any more. Reload the page.");
     if (!(await this.flow.landlordChecks(home)).identity) throw new BadRequestException({ code: 'LANDLORD_NOT_CHECKED', message: "The landlord's ID has to pass first" });
+    const zone = await this.flow.mustBeOpen(home);
+    if (home.editedAfterFillAt) return this.lookFirst(home, how, zone.id);
     const live = await this.ds.transaction(async (m) => {
-      const done = await m.update(Property, { id: home.id, status: P.DRAFT, forYesSince: Not(IsNull()) }, { forYesSince: null, landlordApprovedAt: new Date(), yesHow: how, changesAsked: null });
+      const done = await m.update(Property, { id: home.id, status: P.DRAFT, forYesSince: Not(IsNull()), turnedDownFor: IsNull(), changesNeedVisit: false, editedAfterFillAt: IsNull() }, { forYesSince: null, landlordApprovedAt: new Date(), yesHow: how, changesAsked: null });
       if (!done.affected) throw new ConflictException('This home has already changed. Reload the page.');
       return this.flow.goLive(home.id, home.filledById ?? undefined, m);
     });
     const text = `${capital(theHome(live))} is live. Want someone to handle inspections and tenants for you? A TuCasa agent can do it for 10% of the rent.`;
     void this.notifications.tell(live.landlord.userId, { key: `live:${live.id}:${live.publishedAt?.getTime()}`, text, link: { label: 'Find an agent', href: '/landlord/agents' }, hosts: true, sms: how === 'text' ? undefined : text });
     return live;
+  }
+
+  /** It isn't as we left it at the visit, so staff look before it goes live. */
+  private async lookFirst(home: Property, how: 'site' | 'text' | 'call', zoneId: string): Promise<Property> {
+    await this.flow.mustNotBeDown(home.id);
+    const done = await this.repo().update(
+      { id: home.id, status: P.DRAFT, forYesSince: Not(IsNull()), turnedDownFor: IsNull() },
+      { status: P.PENDING, sentAt: new Date(), zoneId, landlordApprovedAt: new Date(), yesHow: how, changesAsked: null, visitNudges: 0, ...NO_YES_NEEDED },
+    );
+    if (!done.affected) throw new ConflictException('This home has already changed. Reload the page.');
+    const sent = await this.flow.find(home.id);
+    const again = sent.changesNeedVisit;
+    void this.notifications.tell(home.landlord.userId, {
+      key: `yes-review:${home.id}:${sent.sentAt?.getTime()}`, hosts: true,
+      text: `You changed ${theHome(sent)} after our visit, so TuCasa checks it again before it goes live.${again ? ' Pick a time for us to come back.' : ''}`,
+      link: again ? { label: 'Pick a time', href: `/landlord/listings/${home.id}/visit` } : { label: 'See the home', href: `/landlord/listings/${home.id}` },
+    });
+    return sent;
   }
 
   /** Something's wrong with it: whoever filled it in calls them. */
@@ -107,7 +127,7 @@ export class ListForMeService {
   /** Asks the landlord to check what we filled in. Waits when their ID hasn't passed yet. */
   async askForYes(id: string, again = false): Promise<void> {
     const home = await this.flow.find(id);
-    if (!home.filledAt || home.status !== P.DRAFT || !(await this.flow.landlordChecks(home)).identity) return;
+    if (!home.filledAt || home.status !== P.DRAFT || home.turnedDownFor || (home.changesNeedVisit && !home.editedAfterFillAt) || !(await this.flow.landlordChecks(home)).identity) return;
     const now = new Date();
     const done = await this.repo().update({ id, status: P.DRAFT, ...(!again && { forYesSince: IsNull() }) }, { forYesSince: home.forYesSince ?? now, yesTextedAt: now, changesAsked: null, changesAskedAt: null });
     if (!done.affected) return;
