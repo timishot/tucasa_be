@@ -12,6 +12,7 @@ import { NotificationsModule } from '@/modules/notifications/notifications.modul
 import { PropertiesModule } from '@/modules/properties/properties.module';
 import { StaffModule } from '@/modules/staff/staff.module';
 import { TwilioModule } from '@/modules/twilio/twilio.module';
+import { PayoutAccountsModule } from '@/modules/payout-accounts/payout-accounts.module';
 import { PaystackModule } from '@/modules/providers/paystack/paystack.module';
 import { VerificationModule } from '@/modules/verification/verification.module';
 import { ListingVisitService } from './listing-visit.service';
@@ -36,6 +37,7 @@ import { VisitSweepService } from './visit-sweep.service';
     StaffModule,
     TwilioModule,
     PaystackModule,
+    PayoutAccountsModule,
     VerificationModule,
   ],
   controllers: [SiteVisitsController, VisitDeskController, TextsController],

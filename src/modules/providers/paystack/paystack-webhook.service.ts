@@ -1,3 +1,4 @@
+import { DisputesService } from '@/modules/payouts/disputes.service';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
 import { CautionService } from '@/modules/refunds/caution.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
@@ -38,6 +39,7 @@ export class PaystackWebhookService {
     private readonly caution: CautionService,
     private readonly payouts: PayoutsService,
     private readonly viewings: ViewingsService,
+    private readonly disputes: DisputesService,
     private readonly config: ConfigService,
   ) {}
 
@@ -176,6 +178,12 @@ export class PaystackWebhookService {
           }
           break;
         }
+
+        case 'charge.dispute.create':
+        case 'charge.dispute.remind':
+        case 'charge.dispute.resolve':
+          await this.disputes.received(payload.data, eventType === 'charge.dispute.resolve');
+          break;
 
         case 'transfer.success':
         case 'transfer.failed':

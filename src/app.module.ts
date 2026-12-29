@@ -48,6 +48,7 @@ import { StaffModule } from '@/modules/staff/staff.module';
 import { DeskModule } from '@/modules/desk/desk.module';
 import { LivingDeskModule } from '@/modules/living/living-desk.module';
 import { StaffTeamModule } from '@/modules/staff-team/staff-team.module';
+import { PayoutAccountsModule } from '@/modules/payout-accounts/payout-accounts.module';
 import { StaffMoneyModule } from '@/modules/staff-money/staff-money.module';
 import { ApprovalsModule } from '@/modules/approvals/approvals.module';
 import { SiteVisitsModule } from '@/modules/site-visits/site-visits.module';
@@ -122,6 +123,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     StaffTeamModule,
     DeskModule,
     LivingDeskModule,
+    PayoutAccountsModule,
     StaffMoneyModule,
     PaymentsModule,
     FinanceModule,

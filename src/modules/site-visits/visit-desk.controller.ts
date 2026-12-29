@@ -1,3 +1,4 @@
+import { AccountCodeDto } from '@/common/dto/agent.dto';
 import { AnyStaff, Sees } from '@/modules/staff/staff-can';
 import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, UploadedFiles, UseInterceptors } from '@nestjs/common';
 import { FileFieldsInterceptor, FilesInterceptor } from '@nestjs/platform-express';
@@ -148,6 +149,18 @@ export class VisitDeskController {
   @HttpCode(200)
   listingBank(@CurrentUser() user: Users, @Param('id', ParseUUIDPipe) id: string, @Body() dto: VisitBankDto) {
     return this.listings.bank(user, id, dto);
+  }
+
+  @Post('visits/:id/listing/bank/code')
+  @HttpCode(200)
+  listingBankCode(@CurrentUser() user: Users, @Param('id', ParseUUIDPipe) id: string) {
+    return this.listings.bankCode(user, id);
+  }
+
+  @Post('visits/:id/listing/bank/confirm')
+  @HttpCode(200)
+  listingBankConfirm(@CurrentUser() user: Users, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AccountCodeDto) {
+    return this.listings.bankConfirm(user, id, dto.code);
   }
 
   @Post('visits/:id/listing/send')

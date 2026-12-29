@@ -52,17 +52,36 @@ export class RefundsService {
    * outside the app. Every share of the payment is reversed (landlord rent,
    * TuCasa's commission, fees, agent share), and if the tenant had won the
    * property the booking is cancelled and the property reopened.
+   *
+   * All of that is saved together before Paystack is asked, so a payout or a
+   * second refund at the same moment can't also move the money. If Paystack
+   * then says no, it goes on the staff's "Waiting for a refund" list.
    */
   async refundPayment(paymentId: string, adminId: string, dto: RefundPaymentDto, opts: { approvedBy?: string; keepServiceFee?: boolean } = {}) {
-    const payment = await this.paymentRepo.findOne({ where: { id: paymentId } });
-    if (!payment) throw new NotFoundException('Payment not found');
+    const { refund, payment, agentShares } = await this.dataSource.transaction((em) => this.claim(em, paymentId, adminId, dto, opts));
+    this.logger.log(`Refund ${refund.reference} for payment ${payment.reference} by ${adminId}`);
+    if (dto.method === 'paystack') await this.sendToPaystack(refund, payment);
+    else void this.news.refundSent(refund);
+    this.payments.tellAgentsReversed(agentShares);
+    return this.refundRepo.findOneByOrFail({ id: refund.id });
+  }
+
+  /** Locks in the same order as a payment being confirmed: home, booking, payment, shares. */
+  private async claim(em: EntityManager, paymentId: string, adminId: string, dto: RefundPaymentDto, opts: { approvedBy?: string; keepServiceFee?: boolean }) {
+    const lock = { mode: 'pessimistic_write' } as const;
+    const found = await em.findOne(Payment, { where: { id: paymentId } });
+    if (!found) throw new NotFoundException('Payment not found');
+    const stay = await em.findOne(Booking, { where: { id: found.bookingId } });
+    if (stay) await em.findOne(Property, { where: { id: stay.propertyId }, lock });
+    const booking = stay && (await em.findOne(Booking, { where: { id: stay.id }, lock }));
+    const payment = await em.findOneOrFail(Payment, { where: { id: paymentId }, lock });
     if (![PaymentStatus.SUCCESS, PaymentStatus.REQUIRES_REVIEW].includes(payment.status)) {
       throw new BadRequestException(`A ${payment.status.toLowerCase()} payment can't be refunded`);
     }
-    if (await this.refundRepo.exists({ where: { paymentId, forCaution: true } })) {
+    if (await em.exists(Refund, { where: { paymentId, forCaution: true } })) {
       throw new ConflictException('Part of this payment has already gone back, so the whole payment can\'t be refunded');
     }
-    if (await this.refundRepo.exists({ where: { paymentId, status: In(LIVE_REFUND) } })) {
+    if (await em.exists(Refund, { where: { paymentId, status: In(LIVE_REFUND) } })) {
       throw new ConflictException('This payment has already been refunded');
     }
     if (dto.method === 'manual' && !dto.reference?.trim()) {
@@ -73,67 +92,40 @@ export class RefundsService {
         "This payment has no Paystack transaction to refund. Send it by bank transfer and record it as a manual refund.",
       );
     }
-
-    const shareIds = (
-      await this.dataSource.getRepository(PaymentAllocation).find({ where: { paymentId }, select: ['id'] })
-    ).map((a) => a.id);
-    await this.payouts.assertNoTransferInFlight(shareIds);
+    const shares = await em.find(PaymentAllocation, { where: { paymentId }, lock });
+    await this.payouts.assertNoTransferInFlight(shares.map((a) => a.id), em);
 
     // Sending again a refund for a tenant who cancelled: TuCasa still keeps its fee.
-    const keptKobo = opts.keepServiceFee ? await this.serviceFeeIn(paymentId) : await this.serviceFeeKept(paymentId);
-    const amountKobo = Number(payment.amountKobo) - keptKobo;
-
+    const fee = shares.find((a) => a.type === AllocationType.COMMISSION);
+    const keptKobo = opts.keepServiceFee ? Number(fee?.amountKobo ?? 0) : await this.serviceFeeKept(paymentId);
+    const reason = dto.reason.trim();
     const wasWinner = payment.status === PaymentStatus.SUCCESS;
-    let paystackRefundId: string | null = null;
-    if (dto.method === 'paystack') {
-      try {
-        paystackRefundId = (
-          await this.paystack.refund(payment.paystackReference, keptKobo ? amountKobo : undefined)
-        ).refundId;
-      } catch (err) {
-        this.logger.error(`Refund failed for ${payment.reference}: ${err.message}`);
-        throw new BadRequestException(`Paystack refused the refund: ${err.message}`);
-      }
-    }
-
-    const refund = await this.refundRepo.save(
-      this.refundRepo.create({
+    const manual = dto.method === 'manual';
+    const refund = await em.save(
+      em.create(Refund, {
         paymentId,
         bookingId: payment.bookingId,
         reference: this.newReference(),
-        paystackRefundReference:
-          dto.method === 'paystack' ? paystackRefundId! : dto.reference!.trim(),
-        amountKobo,
+        ...(manual && { paystackRefundReference: dto.reference!.trim(), processedAt: new Date() }),
+        amountKobo: Number(payment.amountKobo) - keptKobo,
         serviceFeeKeptKobo: keptKobo,
-        reason: dto.reason.trim(),
+        reason,
         // Paystack confirms by webhook; a manual transfer is already done.
-        status: dto.method === 'paystack' ? RefundStatus.PROCESSING : RefundStatus.SUCCESS,
+        status: manual ? RefundStatus.SUCCESS : RefundStatus.PROCESSING,
         requestedBy: adminId,
         approvedBy: opts.approvedBy ?? adminId,
         gatewayResponse: { method: dto.method },
-        processedAt: dto.method === 'manual' ? new Date() : null!,
       }),
     );
-
-    payment.status = PaymentStatus.REVERSED;
-    payment.failureReason = `Refunded (${refund.reference}): ${dto.reason.trim()}`;
-    await this.paymentRepo.save(payment);
-    await this.payments.reverseAllocations(payment.id, dto.reason.trim(), keptKobo > 0);
-    await this.settleRefundLedger(payment.id, refund);
-    if (wasWinner) await this.releaseProperty(payment.bookingId, dto.reason.trim());
-
-    this.logger.log(`Refund ${refund.reference} for payment ${payment.reference} by ${adminId}`);
-    void this.news.refundSent(refund);
-    return refund;
+    await em.update(Payment, paymentId, { status: PaymentStatus.REVERSED, failureReason: `Refunded (${refund.reference}): ${reason}` });
+    const agentShares = await this.payments.reverseAllocationsIn(em, paymentId, reason, keptKobo > 0);
+    if (manual) await this.settleRefundLedgerIn(em, paymentId, refund);
+    if (wasWinner && booking) await this.releaseProperty(em, booking, reason);
+    return { refund, payment, agentShares };
   }
 
   newReference() {
     return `RF-${randomBytes(5).toString('hex').toUpperCase()}`;
-  }
-
-  private async serviceFeeIn(paymentId: string): Promise<number> {
-    const fee = await this.dataSource.getRepository(PaymentAllocation).findOne({ where: { paymentId, type: AllocationType.COMMISSION } });
-    return Number(fee?.amountKobo ?? 0);
   }
 
   /** What TuCasa keeps of this payment because the tenant cancelled; 0 for every other refund. */
@@ -215,22 +207,15 @@ export class RefundsService {
   }
 
   /** The refunded tenant no longer has the property: cancel and reopen it. */
-  private async releaseProperty(bookingId: string, reason: string) {
-    await this.dataSource.transaction(async (em) => {
-      const booking = await em.findOne(Booking, { where: { id: bookingId } });
-      if (!booking) return;
-      booking.status = BookingStatus.CANCELLED;
-      booking.cancelledAt = new Date();
-      booking.cancellationReason = `Refunded: ${reason}`;
-      await em.save(booking);
-      await this.payments.reopenRenewalIn(em, booking.id);
-      const stillLet = await em.count(Booking, {
-        where: { propertyId: booking.propertyId, id: Not(booking.id), status: BookingStatus.COMPLETED },
-      });
-      if (!stillLet) {
-        await em.update(Property, booking.propertyId, { status: await statusOnceEmpty(em, booking.propertyId) });
-      }
+  private async releaseProperty(em: EntityManager, booking: Booking, reason: string) {
+    await em.update(Booking, booking.id, { status: BookingStatus.CANCELLED, cancelledAt: new Date(), cancellationReason: `Refunded: ${reason}` });
+    await this.payments.reopenRenewalIn(em, booking.id);
+    const stillLet = await em.count(Booking, {
+      where: { propertyId: booking.propertyId, id: Not(booking.id), status: BookingStatus.COMPLETED },
     });
+    if (!stillLet) {
+      await em.update(Property, booking.propertyId, { status: await statusOnceEmpty(em, booking.propertyId) });
+    }
   }
 
   /** Paystack webhook: the refund reached the tenant, or failed. */

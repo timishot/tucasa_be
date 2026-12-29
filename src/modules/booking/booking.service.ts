@@ -528,8 +528,9 @@ import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { PagedResponseDto } from '@/common/dto/paged.response.dto';
 import { Repair, RepairStatus } from '@entities/repair/repair.entity';
 import { CalendarService } from '@/modules/calendar/calendar.service';
-import { dayOf, stayMonths, stayOf, todayInLagos } from './tenancy';
-import { statusOnceEmpty } from '@/modules/viewings/taken-down';
+import { dayOf, monthsOf, stayOf, todayInLagos } from './tenancy';
+import { statusOnceEmpty, takenDownHomes } from '@/modules/viewings/taken-down';
+import { agentCutAt } from '@/modules/agents/agent-cut';
 import {
   PAYMENT_WINDOW_DAYS,
   PAYMENT_WINDOW_MS,
@@ -770,16 +771,20 @@ export class BookingsService {
     if (dto.status === BookingStatus.CONFIRMED) {
       const property = await this.propertyRepo.findOne({
         where: { id: booking.propertyId },
+        relations: ['landlord', 'landlord.user'],
       });
       if (property?.status === PropertyStatus.RENTED) {
         throw new BadRequestException(
           'Property is already rented — cannot confirm new bookings',
         );
       }
+      if (property?.landlord?.user?.banned || (await takenDownHomes(this.propertyRepo.manager, [booking.propertyId])).size)
+        throw new BadRequestException({ code: 'HOME_TAKEN_DOWN', message: "TuCasa has taken this home down, so you can't say yes to anyone for it right now." });
 
       agreement = await this.agreements.prepare(booking, adminId);
       changes.confirmedAt = new Date();
       changes.confirmedBy = adminId;
+      changes.agentCut = await agentCutAt(this.bookingRepo.manager, { confirmedBy: adminId, confirmedAt: changes.confirmedAt, propertyId: booking.propertyId });
       changes.paymentWindowExpiresAt = new Date(Date.now() + PAYMENT_WINDOW_MS);
     }
 
@@ -1090,7 +1095,7 @@ export class BookingsService {
     const expired = completedBookings.filter((b) => b.moveInDate && stayOf(b).to < today);
     for (const booking of expired) {
       booking.status = BookingStatus.EXPIRED;
-      booking.cancellationReason = `Lease ended after ${stayMonths(booking.property)} month(s).`;
+      booking.cancellationReason = `Lease ended after ${monthsOf(booking)} month(s).`;
     }
 
     if (expired.length === 0) {

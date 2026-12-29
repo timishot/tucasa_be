@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { DataSource, In } from 'typeorm';
 import { randomBytes } from 'crypto';
-import {
+import { PaymentDispute,
   AllocationStatus,
   AllocationType,
   LedgerAccountCode,
@@ -222,7 +222,8 @@ export class FinanceService {
     const payment = await this.paymentQuery().where('p.id = :id', { id }).getOne();
     if (!payment) throw new NotFoundException('Payment not found');
 
-    const [allocations, ledger, events, refunds] = await Promise.all([
+    const [dispute, allocations, ledger, events, refunds] = await Promise.all([
+      this.ds.getRepository(PaymentDispute).findOne({ where: { paymentId: id }, order: { createdAt: 'DESC' } }),
       this.ds.getRepository(PaymentAllocation).find({ where: { paymentId: id }, order: { createdAt: 'ASC' } }),
       this.ds.getRepository(LedgerEntry).find({ where: { paymentId: id }, order: { createdAt: 'ASC' } }),
       this.ds.getRepository(PaymentEvent).find({ where: { paymentId: id }, order: { createdAt: 'ASC' } }),
@@ -243,6 +244,7 @@ export class FinanceService {
       canRefund:
         [PaymentStatus.SUCCESS, PaymentStatus.REQUIRES_REVIEW].includes(payment.status) && !liveRefund,
       canRefundByPaystack: !!payment.paystackReference,
+      dispute: dispute && { status: dispute.status, dueAt: dispute.dueAt, createdAt: dispute.createdAt, closedAt: dispute.closedAt },
       allocations: allocations.map((a) => {
         const { stage, availableAt } = shareStage(a, payment.paidAt);
         const agent = agents.find((g) => g.id === a.agentId);
@@ -342,7 +344,7 @@ export class FinanceService {
           }
         : null,
       property: property
-        ? { label: propertyLabel(property), periodMonths: property.period, landlord: personName(property.landlord?.user) }
+        ? { label: propertyLabel(property), periodMonths: payment.booking?.stayMonths ?? property.period, landlord: personName(property.landlord?.user) }
         : null,
       lines: [...lines.entries()].map(([label, amountKobo]) => ({ label, amountKobo })),
       refund: refund

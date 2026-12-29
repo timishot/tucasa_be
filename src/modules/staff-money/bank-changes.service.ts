@@ -1,6 +1,6 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { createHash, randomInt, randomUUID } from 'crypto';
-import { DataSource, In } from 'typeorm';
+import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { DataSource, In, Not } from 'typeorm';
 import { Users } from '@database/entities';
 import { AgentProfile } from '@entities/agent/agent-profile.entity';
 import { Landlord } from '@entities/landlord/landlord.entity';
@@ -11,14 +11,12 @@ import { personName } from '@/common/utils/format';
 import { ApprovalsService } from '@/modules/approvals/approvals.service';
 import { MailService } from '@/modules/mail/mail.service';
 import { MinioService } from '@/modules/minio/minio.service';
-import { PaystackService } from '@/modules/providers/paystack/paystack.service';
+import { PaystackService, STAFF_LOOKUPS_A_DAY } from '@/modules/providers/paystack/paystack.service';
+import { StaffItemsService } from '@/modules/staff/staff-items.service';
+import { zonesSeen } from '@/modules/staff/staff-powers';
 import { StaffService } from '@/modules/staff/staff.service';
-import { TwilioService } from '@/modules/twilio/twilio.service';
+import { AccountCodesService } from '@/modules/payout-accounts/account-codes.service';
 import type { StartBankChangeDto } from './staff-money.dto';
-
-const CODE_MINUTES = 30;
-const MAX_TRIES = 5;
-const hash = (id: string, code: string) => createHash('sha256').update(`${id}:${code}`).digest('hex');
 
 /** "0698 •••• 417" */
 export const masked = (n?: string | null) => (n ? `${n.slice(0, 4)} •••• ${n.slice(-3)}` : null);
@@ -47,7 +45,8 @@ export class BankChangesService {
     private readonly paystack: PaystackService,
     private readonly files: MinioService,
     private readonly mail: MailService,
-    private readonly twilio: TwilioService,
+    private readonly codes: AccountCodesService,
+    private readonly items: StaffItemsService,
   ) {
     approvals.handle('bank_account', { approve: (a) => this.apply(a.data.changeId), drop: (a, status) => this.dropped(a.data.changeId, status, a.note) });
   }
@@ -66,7 +65,7 @@ export class BankChangesService {
   }
 
   private open(userId: string) {
-    return this.repo().findOne({ where: { userId, status: In(['code', 'waiting']) } });
+    return this.repo().findOne({ where: { userId, source: 'staff', status: In(['code', 'waiting']) } });
   }
 
   async view(me: StaffMember, userId: string) {
@@ -95,48 +94,46 @@ export class BankChangesService {
       why: c.why,
       proof: c.proof ? await this.files.privateLink(c.proof) : null,
       codeSentAt: c.codeSentAt,
-      codeSentTo: this.byText(p.user) ? p.user.phoneNumber : p.user.email,
+      codeSentTo: this.codes.sentTo(p.user),
       confirmedAt: c.confirmedAt,
       createdAt: c.createdAt,
     };
   }
 
-  private byText(u: Users) {
-    return this.twilio.canText && !!u.phoneNumber && !!u.phoneNumberVerified;
+  /** This form comes with a file, so who it's about is only known here, after the usual zone check. */
+  private async inMyZone(me: StaffMember, userId: string) {
+    const seen = zonesSeen(me);
+    if (!seen) return;
+    const item = await this.items.find('user', userId);
+    if (!item) throw new NotFoundException('Nothing here with this link');
+    if (item.zoneIds.length && !item.zoneIds.some((z) => seen.includes(z))) throw await this.staff.notYourZone(me, item.zoneIds[0], item.name);
   }
 
   async start(me: StaffMember, dto: StartBankChangeDto, file: UploadedDocument | undefined) {
+    await this.inMyZone(me, dto.userId);
     const p = await this.payee(dto.userId);
+    await this.codes.assertNotGuessing(dto.userId);
     if (await this.open(dto.userId)) throw new ConflictException({ code: 'ALREADY_WAITING', message: `${p.name} already has an account change going on.` });
     if (p.entity.payoutAccountNumber === dto.accountNumber && p.entity.payoutBankCode === dto.bankCode) throw new BadRequestException("That's the account they already use");
     if (!file) throw new BadRequestException('Add a letter or statement from the bank');
     const type = idFileType(file.buffer);
     if (!type || file.size > MAX_ID_FILE_BYTES) throw new BadRequestException('Use a PDF, JPG or PNG up to 10 MB');
-    const bank = await this.paystack.verifyBankAccount(dto.accountNumber, dto.bankCode).catch((err) => {
+    const bank = await this.paystack.verifyBankAccount(dto.accountNumber, dto.bankCode, me.userId, STAFF_LOOKUPS_A_DAY).catch((err) => {
+      if (err instanceof HttpException) throw err;
       throw new BadRequestException(`We couldn't check that account with the bank: ${String(err.message).replace(/\.+$/, '')}. Check the number and bank.`);
     });
     const proof = `bank-changes/${dto.userId}/${randomUUID()}.${type.ext}`;
     await this.files.putPrivate(proof, file.buffer, type.type);
+    // One they started themselves and didn't finish gives way to this one.
+    await this.repo().update({ userId: dto.userId, source: Not('staff'), status: 'code' }, { status: 'cancelled', codeHash: null });
     const c = await this.repo().save(this.repo().create({ userId: dto.userId, ...bank, proof, why: dto.why.trim(), createdById: me.userId }));
     await this.staff.log(me, { did: `Started changing ${p.name}'s payout account to ${bank.bankName}`, itemType: p.kind, itemId: p.entity.id, item: p.name, why: dto.why.trim() });
-    await this.sendCode(c, p);
+    await this.codes.send(c, p.user);
     return this.view(me, dto.userId);
   }
 
-  private async sendCode(c: BankChange, p: Payee) {
-    const code = String(randomInt(100_000, 1_000_000));
-    await this.repo().update(c.id, { codeHash: hash(c.id, code), codeSentAt: new Date(), codeTries: 0 });
-    const text = `TuCasa code ${code}. It changes your payout account to ${c.bankName} ending ${c.accountNumber.slice(-3)}. Read it to TuCasa only if you asked for this.`;
-    if (this.byText(p.user)) await this.twilio.text(p.user.phoneNumber!, text);
-    else
-      await this.mail.sendAgentNotice(p.user.email, 'Your code to change your payout account', [
-        `Your code is ${code}. It changes your payout account to ${c.bankName}, account ending ${c.accountNumber.slice(-3)}.`,
-        "Read it to the person at TuCasa helping you, only if you asked for this. If you didn't, don't share it and reply to this email.",
-      ], undefined, undefined, true);
-  }
-
   private async mine(id: string) {
-    const c = await this.repo().findOneBy({ id });
+    const c = await this.repo().findOneBy({ id, source: 'staff' });
     if (!c) throw new NotFoundException('Account change not found');
     return c;
   }
@@ -144,25 +141,23 @@ export class BankChangesService {
   async again(me: StaffMember, id: string) {
     const c = await this.mine(id);
     if (c.status !== 'code') throw new ConflictException('They already confirmed this');
-    if (c.codeSentAt && Date.now() - c.codeSentAt.getTime() < 60_000) throw new BadRequestException('Wait a minute before sending another code');
-    await this.sendCode(c, await this.payee(c.userId));
+    await this.codes.again(c, (await this.payee(c.userId)).user);
     return this.view(me, c.userId);
   }
 
   async confirm(me: StaffMember, id: string, code: string) {
     const c = await this.mine(id);
     if (c.status !== 'code') throw new ConflictException('They already confirmed this');
-    if (!c.codeSentAt || !c.codeHash || Date.now() - c.codeSentAt.getTime() > CODE_MINUTES * 60_000) throw new BadRequestException({ code: 'CODE_EXPIRED', message: 'That code has run out. Send a new one.' });
-    if (c.codeTries >= MAX_TRIES) throw new BadRequestException({ code: 'CODE_EXPIRED', message: 'Too many wrong codes. Send a new one.' });
-    if (hash(c.id, code) !== c.codeHash) {
-      await this.repo().increment({ id }, 'codeTries', 1);
-      throw new BadRequestException({ code: 'WRONG_CODE', message: "That code isn't right. Ask them to read it again." });
-    }
+    await this.codes.check(c, code);
     const p = await this.payee(c.userId);
     const { entity } = p;
     const old = entity.payoutAccountNumber ? `${entity.payoutBankName}, ${masked(entity.payoutAccountNumber)}` : 'None yet';
     const match = nameMatches(p.name, c.accountName) || nameMatches(personName(p.user), c.accountName);
-    await this.approvals.raise(me, {
+    // Theirs from here, and their payouts wait. Only one press gets this far.
+    const { affected } = await this.repo().update({ id, status: 'code' }, { status: 'waiting', confirmedAt: new Date(), codeHash: null });
+    if (!affected) throw new ConflictException('They already confirmed this');
+    const wrong = await this.codes.wrongToday(c.userId);
+    const asked = this.approvals.raise(me, {
       kind: 'bank_account',
       title: `New payout account for ${p.name}`,
       reason: c.why,
@@ -173,7 +168,7 @@ export class BankChangesService {
       detail: {
         groups: [
           { title: 'Payout account', rows: [['Now', old], ['Asked for', `${c.bankName}, ${masked(c.accountNumber)}`], ['Name on the account', c.accountName]] },
-          { title: 'Checks', rows: [['Name matches', match ? 'Yes' : `No, their name here is ${p.name}`], ['Confirmed by code', 'Yes'], ['Letter from the bank', 'Open it on their page']] },
+          { title: 'Checks', rows: [['Name matches', match ? 'Yes' : `No, their name here is ${p.name}`], ['Confirmed by code', wrong ? `Yes, after ${wrong} wrong ${wrong === 1 ? 'code' : 'codes'}` : 'Yes'], ['Letter from the bank', 'Open it on their page']] },
         ],
         approve: { title: 'Approve the new account?', text: `Everything we owe ${p.name} from now on goes to ${c.bankName}, ${masked(c.accountNumber)}. We tell them by email.`, action: 'Approve change' },
         back: { title: 'Decline the new account?', text: 'Their payouts carry on to the old account. Whoever asked sees your reason.' },
@@ -182,14 +177,19 @@ export class BankChangesService {
         href: `/payout-account/${c.userId}`,
       },
     });
-    await this.repo().update(id, { status: 'waiting', confirmedAt: new Date(), codeHash: null });
+    await asked.catch(async (err) => {
+      // Nobody was asked, so the same code still works.
+      await this.repo().update({ id, status: 'waiting' }, { status: 'code', confirmedAt: null, codeHash: c.codeHash });
+      throw err;
+    });
     return this.view(me, c.userId);
   }
 
   async cancel(me: StaffMember, id: string) {
     const c = await this.mine(id);
     if (c.status !== 'code') throw new ConflictException('Take back the approval instead');
-    await this.repo().update(id, { status: 'cancelled', codeHash: null });
+    const { affected } = await this.repo().update({ id, status: 'code' }, { status: 'cancelled', codeHash: null });
+    if (!affected) throw new ConflictException('Take back the approval instead');
     return this.view(me, c.userId);
   }
 

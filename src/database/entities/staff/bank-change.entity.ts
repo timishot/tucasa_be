@@ -1,6 +1,6 @@
 import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn } from 'typeorm';
 
-/** Staff changing where a landlord or agent is paid. They confirm with a code, then Finance approves. */
+/** A new payout account for a landlord or agent, once they've confirmed it with a code. One that Support enters goes to Finance too. */
 @Entity('bank_changes')
 export class BankChange {
   @PrimaryGeneratedColumn('uuid')
@@ -17,6 +17,10 @@ export class BankChange {
 
   @Column({ type: 'varchar', length: 20 })
   accountNumber: string;
+
+  /** staff: Support, for them. owner: on their own page. visit: their first one, at a visit to list their home. */
+  @Column({ type: 'varchar', length: 8, default: 'staff' })
+  source: 'staff' | 'owner' | 'visit';
 
   /** The name their bank has for it. */
   @Column({ type: 'varchar', length: 160 })
@@ -37,6 +41,10 @@ export class BankChange {
 
   @Column({ type: 'int', default: 0 })
   codeTries: number;
+
+  /** Every wrong code, over all the codes we sent for this change. */
+  @Column({ type: 'int', default: 0 })
+  wrongCodes: number;
 
   @Column({ type: 'timestamptz', nullable: true })
   confirmedAt: Date | null;

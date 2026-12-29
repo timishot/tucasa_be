@@ -79,7 +79,7 @@ export interface DuePayouts {
   viewings: Viewing[];
   /** Failed or bounced before, with the same bank account. */
   failed: number;
-  /** Waiting for a refund decision or a bank account change. */
+  /** Waiting for one of the reasons in payout-holds.ts. */
   onHold: number;
 }
 
@@ -136,7 +136,7 @@ export class PayoutsService {
       const latest = await this.latestPayout(a.id);
       if (latest && LIVE_PAYOUT.includes(latest.status)) continue;
       const b = await this.beneficiary(a);
-      if (await payoutHold(this.ds.manager, a.bookingId, b?.user?.id)) {
+      if (await payoutHold(this.ds.manager, { bookingId: a.bookingId, userId: b?.user?.id })) {
         out.onHold++;
         continue;
       }
@@ -147,7 +147,7 @@ export class PayoutsService {
     for (const v of await this.dueViewings()) {
       const latest = await this.latestViewingPayout(v.id);
       if (latest && LIVE_PAYOUT.includes(latest.status)) continue;
-      if (await payoutHold(this.ds.manager, null, v.hostUserId)) {
+      if (await payoutHold(this.ds.manager, { viewingId: v.id, userId: v.hostUserId })) {
         out.onHold++;
         continue;
       }
@@ -273,7 +273,7 @@ export class PayoutsService {
    * Send one share by Paystack transfer: an admin's "Send now", approving
    * one that waited, retrying a failed one, or the daily run.
    */
-  async send(allocationId: string, adminId: string | null, approvedBy = adminId): Promise<Payout> {
+  async send(allocationId: string, adminId: string | null, approvedBy = adminId, byFinance = false): Promise<Payout> {
     // 1. Check the share and claim it with a PROCESSING payout, atomically.
     const claim = await this.ds.transaction(async (em) => {
       const a = await em.findOne(PaymentAllocation, {
@@ -295,7 +295,7 @@ export class PayoutsService {
         throw new ConflictException('This share is already being sent');
       }
       const b = await this.beneficiary(a, em);
-      const hold = await payoutHold(em, a.bookingId, b?.user?.id);
+      const hold = await payoutHold(em, { bookingId: a.bookingId, userId: b?.user?.id }, byFinance);
       if (hold) throw new ConflictException({ code: 'ON_HOLD', message: `${hold}.` });
       const payout =
         latest?.status === PayoutStatus.ELIGIBLE
@@ -393,7 +393,7 @@ export class PayoutsService {
       if (latest && [PayoutStatus.PROCESSING, PayoutStatus.SUCCESS].includes(latest.status)) {
         throw new ConflictException('This viewing fee is already being sent');
       }
-      const hold = await payoutHold(em, null, v.hostUserId);
+      const hold = await payoutHold(em, { viewingId: v.id, userId: v.hostUserId });
       if (hold) throw new ConflictException({ code: 'ON_HOLD', message: `${hold}.` });
       const b = await this.viewingBeneficiary(v.hostUserId, em);
       const problem = !b

@@ -279,7 +279,7 @@ export class RenewalsService {
       .innerJoinAndSelect('b.property', 'p')
       .innerJoinAndSelect('b.user', 'u')
       .where('b.status = :living', { living: BookingStatus.COMPLETED })
-      .andWhere(`(b."moveInDate" + make_interval(months => COALESCE(NULLIF(p.period, 0), 12)))::date - 1 BETWEEN :today::date AND :today::date + :days::int`, { today, days })
+      .andWhere(`(b."moveInDate" + make_interval(months => COALESCE(b."stayMonths", NULLIF(p.period, 0), 12)))::date - 1 BETWEEN :today::date AND :today::date + :days::int`, { today, days })
       .getMany();
   }
 

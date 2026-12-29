@@ -1,4 +1,4 @@
-import { daysBetween, endOfDay, nextStay, startOfDay, stayFrom, todayInLagos } from './tenancy';
+import { daysBetween, endOfDay, nextStay, startOfDay, stayFrom, stayOf, todayInLagos } from './tenancy';
 
 describe('the dates of a stay', () => {
   it('ends the day before the same day next year', () => {
@@ -18,5 +18,13 @@ describe('the dates of a stay', () => {
     expect(startOfDay('2028-01-01').toISOString()).toBe('2027-12-31T23:00:00.000Z');
     expect(endOfDay('2027-12-31').toISOString()).toBe('2027-12-31T22:59:59.999Z');
     expect(daysBetween('2027-12-01', '2027-12-31')).toBe(30);
+  });
+});
+
+describe('A paid stay', () => {
+  it('keeps its own length when the home is later let for longer or shorter', () => {
+    const paid = { moveInDate: '2026-12-20' as any, stayMonths: 12, property: { period: 1 } };
+    expect(stayOf(paid)).toEqual({ from: '2026-12-20', to: '2027-12-19' });
+    expect(nextStay(paid)).toEqual({ from: '2027-12-20', to: '2028-12-19' });
   });
 });

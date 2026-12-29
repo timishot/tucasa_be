@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { DataSource } from 'typeorm';
 import { Users } from '@database/entities';
 import { BookingStatus } from '@entities/booking/booking.entity';
-import { Payment } from '@entities/payments';
+import { Payment, RefundStatus } from '@entities/payments';
 import { Property, PropertyStatus } from '@entities/property/property.entity';
 import type { StaffMember } from '@entities/staff/staff-member.entity';
 import { nairaFromKobo as naira } from '@/common/utils/format';
@@ -32,7 +32,13 @@ export class StaffRefundsService {
     private readonly viewings: ViewingsService,
     private readonly notifications: NotificationsService,
   ) {
-    gate.handle('payment', { send: async (a, by, approvedBy) => void (await this.refunds.refundPayment(a.paymentId, by, a.dto, { approvedBy })) });
+    gate.handle('payment', {
+      send: async (a, by, approvedBy) => {
+        const refund = await this.refunds.refundPayment(a.paymentId, by, a.dto, { approvedBy });
+        // The booking is closed either way, and this can be sent again.
+        if (refund.status === RefundStatus.FAILED) throw new BadRequestException(`${refund.failureReason ?? "Paystack didn't take the refund."} You can send it again.`);
+      },
+    });
     gate.handle('cancel', { send: (a, by, approvedBy) => this.sendCancel(a.bookingId, a.dto, by, approvedBy) });
   }
 

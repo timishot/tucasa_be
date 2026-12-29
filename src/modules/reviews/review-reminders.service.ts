@@ -28,7 +28,7 @@ export class ReviewRemindersService {
     const stays: { id: string; kind: 'month' | 'year' }[] = await this.ds.query(
       `WITH stay AS (
          SELECT b."id", b."renewedFromId", b."moveInDate"::date AS "from",
-                (b."moveInDate"::date + make_interval(months => COALESCE(NULLIF(p."period", 0), 12)::int) - interval '1 day')::date - $2::int AS "yearOpens"
+                (b."moveInDate"::date + make_interval(months => COALESCE(b."stayMonths", NULLIF(p."period", 0), 12)::int) - interval '1 day')::date - $2::int AS "yearOpens"
            FROM "bookings" b JOIN "property" p ON p."id" = b."propertyId"
           WHERE b."status" <> 'cancelled' AND EXISTS (SELECT 1 FROM "payments" y WHERE y."bookingId" = b."id" AND y."status" = 'SUCCESS')
        ), due AS (

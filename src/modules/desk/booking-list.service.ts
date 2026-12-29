@@ -32,7 +32,7 @@ const TAB: Record<NonNullable<BookingsDto['tab']>, string> = {
 const FROM = `FROM "bookings" b JOIN "property" p ON p."id" = b."propertyId" JOIN "user" t ON t."id" = b."userId" LEFT JOIN "landlord" l ON l."id" = p."landlordId" LEFT JOIN "user" lu ON lu."id" = l."userId"
   LEFT JOIN LATERAL (SELECT y."id", y."amountKobo", y."paidAt", y."reference" FROM "payments" y WHERE y."bookingId" = b."id" AND y."status"::text IN ('SUCCESS', 'REVERSED', 'REQUIRES_REVIEW') ORDER BY y."paidAt" DESC NULLS LAST LIMIT 1) y ON true`;
 
-const ROW = `b."id", b."bookingReference" AS "reference", b."moveInDate"::text AS "moveInDate", b."createdAt", ${BOOKING_STEP} AS "step", ${homeAs()} AS "home", p."price", p."period",
+const ROW = `b."id", b."bookingReference" AS "reference", b."moveInDate"::text AS "moveInDate", b."createdAt", ${BOOKING_STEP} AS "step", ${homeAs()} AS "home", p."price", COALESCE(b."stayMonths", p."period") AS "period",
   json_build_object('id', t."id", 'name', ${personAs('t')}, 'image', t."image") AS "tenant", json_build_object('id', l."id", 'name', ${personAs('lu')}) AS "landlord", y."amountKobo" AS "paidKobo"`;
 
 @Injectable()
