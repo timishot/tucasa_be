@@ -93,6 +93,18 @@ describe('Photos and rooms', () => {
     expect(changesToKeep(look(), look({ photos: ['c'], verifiedAt: null }), 'u-1')).toBeNull();
   });
 
+  it.each([P.PENDING, P.DRAFT])('puts photos changed after our visit on the list while the home is %s', (status) => {
+    const seen = { status, verifiedAt: null, visited: true };
+    expect(changesToKeep(look(seen), look({ ...seen, photos: ['a', 'c'] }), 'u-1')).toMatchObject({ newPhotos: { photos: ['c'] } });
+    expect(changesToKeep(look(seen), look({ ...seen, photos: ['a'] }), 'u-1')).toBeNull();
+    expect(changesToKeep(look(seen), look({ ...seen, visited: false, photos: ['c'] }), 'u-1')).toBeNull();
+  });
+
+  it('marks a home we filled in and visited in both ways', () => {
+    const draft = { status: P.DRAFT, verifiedAt: null, filledAt: new Date(), visited: true };
+    expect(changesToKeep(look(draft), look({ ...draft, photos: ['c'] }), 'u-1')).toMatchObject({ editedAfterFillAt: expect.any(Date), newPhotos: { photos: ['c'] } });
+  });
+
   it('marks a home we filled in when its photos or rooms change', () => {
     const draft = { status: P.DRAFT, verifiedAt: null, filledAt: new Date() };
     expect(changesToKeep(look(draft), look({ ...draft, rooms: '2' }), 'u-1')).toEqual({ editedAfterFillAt: expect.any(Date) });

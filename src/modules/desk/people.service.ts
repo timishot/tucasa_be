@@ -6,7 +6,7 @@ import { personName } from '@/common/utils/format';
 import { agentSiteUrl, siteUrl } from '@/common/utils/site';
 import { MailService } from '@/modules/mail/mail.service';
 import { ReviewsService } from '@/modules/reviews/reviews.service';
-import { LANDLORD_ZONES, LANDLORD_ZONES_OF_USER, TENANT_ZONES } from '@/modules/staff/staff-items.service';
+import { LANDLORD_ZONES, PERSON_ZONES } from '@/modules/staff/staff-items.service';
 import { StaffService } from '@/modules/staff/staff.service';
 import { ViewingsService } from '@/modules/viewings/viewings.service';
 import type { LandlordsDto, UsersDto } from './desk.dto';
@@ -16,7 +16,7 @@ import { AGENT, BOOKING_STEP } from './booking-list.service';
 import { ZonesService } from './zones.service';
 
 const NAME = personAs('u');
-const ZONES = `(${TENANT_ZONES} || ${LANDLORD_ZONES_OF_USER})`;
+const ZONES = PERSON_ZONES;
 const DELETED = 'Account deleted';
 
 const USER = `u."id", ${NAME} AS "name", u."email", u."phoneNumber" AS "phone", u."image", u."role"::text AS "role", u."createdAt" AS "joinedAt",

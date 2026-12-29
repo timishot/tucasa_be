@@ -77,7 +77,7 @@ export class HomeReviewService {
         assign: powersOf(me).includes('assign') && covers(me, home.zoneId),
       },
       /** What's still missing before it can go live. */
-      stops: [...(checks.email && checks.phone && checks.identity ? [] : ['landlord' as const]), ...(good ? [] : ['visit' as const])],
+      stops: [...(checks.email && checks.phone && checks.identity ? [] : ['landlord' as const]), ...(good ? [] : ['visit' as const]), ...(home.status === P.PENDING && home.newPhotos ? ['photos' as const] : [])],
     };
   }
 
@@ -95,8 +95,10 @@ export class HomeReviewService {
     if (!checks.email || !checks.phone || !checks.identity) throw new BadRequestException({ code: 'LANDLORD_NOT_CHECKED', message: "The landlord's email, phone and ID all have to be checked first" });
     if (!this.goodVisit(home, visits)) throw new BadRequestException({ code: 'NEEDS_VISIT', message: 'TuCasa has to see this home before it goes live' });
     const live = await this.homes.manager.transaction(async (m) => {
-      const [row] = (await m.query(`SELECT "status" FROM "property" WHERE "id" = $1 FOR UPDATE`, [id])) as { status: P }[];
+      const [row] = (await m.query(`SELECT "status", "newPhotos" FROM "property" WHERE "id" = $1 FOR UPDATE`, [id])) as Pick<Property, 'status' | 'newPhotos'>[];
       if (row?.status !== P.PENDING) throw new ConflictException('Someone has already decided on this home. Reload the page.');
+      // They may have changed after staff opened the page.
+      if (row.newPhotos) throw new ConflictException({ code: 'PHOTOS_CHANGED', message: 'The photos changed after our visit. Reload the page and check them first.' });
       return this.listings.goLive(id, me.userId, m);
     });
     void this.notices.live(live);
@@ -157,10 +159,10 @@ export class HomeReviewService {
 
   // ─── New addresses and photos ────────────────────────────
 
-  /** Checked homes whose landlord changed the address or added photos, oldest first. */
+  /** Checked homes whose landlord changed the address or added photos, oldest first. One still to be approved is on the waiting list instead. */
   async changedHomes(user: Users) {
     const seen = zonesSeen(await this.staff.must(user, 'home_checks'));
-    const inZones = { removedAt: IsNull(), ...(seen && { zoneId: In(seen) }) };
+    const inZones = { removedAt: IsNull(), status: Not(In([P.DRAFT, P.PENDING])), ...(seen && { zoneId: In(seen) }) };
     const rows = await this.homes.find({ where: [{ newAddress: Not(IsNull()), ...inZones }, { newPhotos: Not(IsNull()), ...inZones }], relations: ['landlord', 'landlord.user'] });
     const brief = (p: Property) => ({ id: p.id, status: p.status, title: p.title, listingType: p.listingType, address: p.address, street: p.street, lga: p.lga, state: p.state, landlord: personName(p.landlord.user) });
     const oldest = (a: { at: string }, b: { at: string }) => a.at.localeCompare(b.at);

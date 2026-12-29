@@ -27,6 +27,8 @@ import { RentalConditionsModule } from '@/modules/properties/rental-conditions/r
 import { RulesPreferencesModule } from '@/modules/properties/rules-preferences/rules-preferences.module';
 import { SpaceOverviewModule } from '@/modules/properties/space-overview/space-overview.module';
 import { AppGateway } from '@/app.gateway';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { UploadRoom } from '@/common/interceptors/upload-room.interceptor';
 import { ManagementModule } from '@/modules/management/management.module';
 import { AgentsModule } from '@/modules/agents/agents.module';
 import { ViewingsModule } from '@/modules/viewings/viewings.module';
@@ -128,7 +130,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     FinanceModule,
   ],
   controllers: [],
-  providers: [],
+  providers: [{ provide: APP_INTERCEPTOR, useClass: UploadRoom }],
 })
 export class AppModule implements OnModuleInit {
   constructor(

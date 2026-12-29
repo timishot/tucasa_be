@@ -99,7 +99,7 @@ export interface NewAddress {
   byId: string;
 }
 
-/** Photos and videos added to a checked home that nobody at TuCasa has looked at yet. */
+/** Photos and videos added to a home after TuCasa saw it, that nobody at TuCasa has looked at yet. */
 export interface NewPhotos {
   photos: string[];
   videos: string[];
