@@ -15,7 +15,7 @@ export class SupportController {
   @HttpCode(201)
   @ApiOperation({ summary: 'Send a message from the Contact us page' })
   create(@Body() dto: CreateSupportMessageDto, @Req() req: Request & { user?: { id?: string } }) {
-    const sender = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() || req.ip || dto.email;
+    const sender = req.ip || dto.email;
     return this.support.create(dto, sender, req.user?.id);
   }
 }

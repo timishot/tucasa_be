@@ -9,11 +9,12 @@ import { MailModule } from '@/modules/mail/mail.module';
 import { MinioModule } from '@/modules/minio/minio.module';
 import { LandlordTenant } from './landlord-tenant.entity';
 import { OwnTenantsService } from './own-tenants.service';
+import { TenantAsksController } from './tenant-asks.controller';
 import { TenantsController } from './tenants.controller';
 
 @Module({
   imports: [TypeOrmModule.forFeature([LandlordTenant, Landlord, Property, Booking, Payment, Users]), MailModule, MinioModule],
-  controllers: [TenantsController],
+  controllers: [TenantsController, TenantAsksController],
   providers: [OwnTenantsService],
   exports: [OwnTenantsService],
 })

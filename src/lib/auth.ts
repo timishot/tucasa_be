@@ -2,6 +2,8 @@
 import { MailService } from '@/modules/mail/mail.service';
 import { TwilioService } from '@/modules/twilio/twilio.service';
 import { betterAuth } from 'better-auth';
+import { dbPassword } from '@/config/db-password';
+import { LONGEST_NAME, nameOk, NAME_WORDS } from '@/common/utils/person-name';
 import { APIError, createAuthMiddleware, getIp, getSessionFromCtx, isAPIError } from 'better-auth/api';
 import {
   admin,
@@ -93,6 +95,9 @@ const EMAILED_CODE_FAILED = ['INVALID_OTP', 'OTP_EXPIRED', 'TOO_MANY_ATTEMPTS', 
 const tooMany = (code: string, message: string, wait: number) =>
   new APIError('TOO_MANY_REQUESTS', { code, message }, { 'X-Retry-After': String(wait) });
 
+/** Where people type their own name. */
+const NAMES_IN = ['/sign-up/email', '/update-user'];
+
 const sameValue = (a: unknown, b: unknown) =>
   a instanceof Date || b instanceof Date
     ? new Date(a as string).toISOString().slice(0, 10) === new Date(b as string).toISOString().slice(0, 10)
@@ -106,7 +111,7 @@ export const createAuthConfig = (
     host: process.env.POSTGRESQL_HOST || 'localhost',
     port: Number(process.env.POSTGRESQL_PORT) || 5432,
     user: process.env.POSTGRESQL_USERNAME || 'localdev',
-    password: process.env.POSTGRESQL_PASSWORD || 'localdevpassword',
+    password: dbPassword(),
     database: process.env.POSTGRESQL_DATABASE || 'tu_casa_dev',
   });
 
@@ -247,6 +252,8 @@ export const createAuthConfig = (
         // A number goes on an account only once a code sent to it is typed.
         if (ctx.request && ctx.path === '/sign-up/email' && ctx.body && 'phoneNumber' in ctx.body)
           throw new APIError('BAD_REQUEST', { code: 'PHONE_NUMBER_LATER', message: 'Add your phone number after you sign up.' });
+        if (ctx.request && NAMES_IN.includes(ctx.path) && !(nameOk(ctx.body?.firstName) && nameOk(ctx.body?.lastName) && nameOk(ctx.body?.name, 2 * LONGEST_NAME + 1)))
+          throw new APIError('BAD_REQUEST', { code: 'NAME_NOT_OK', message: NAME_WORDS });
         await checkPhoneCode(ctx);
         await countGuess(ctx);
         if (ctx.path === '/two-factor/send-otp') {

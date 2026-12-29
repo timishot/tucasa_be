@@ -21,6 +21,11 @@ export class InviteStaffDto extends SeatDto {
 
 export class EditStaffDto extends SeatDto {}
 
+export class TurnOffDto {
+  /** Needed for a Super admin: another one reads it before they approve. */
+  @IsOptional() @IsString() @MaxLength(500) why?: string;
+}
+
 export class JoinStaffDto {
   @IsString() @Length(20, 100) token: string;
   @IsString() @Length(8, 128) password: string;

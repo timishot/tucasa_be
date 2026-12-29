@@ -13,6 +13,10 @@ import { BrowseItemsDto, CreateItemDto, ReserveItemDto, UpdateItemDto } from './
 import { shortName, toPublicItem, toSale, toSellerCard } from './market-views';
 
 const PAGE_SIZE = 24;
+/** Items one person can have for sale at once. */
+const MOST_FOR_SALE = 100;
+/** Nothing from someone TuCasa has suspended is on show. */
+const SELLER_OK = { seller: { banned: false } };
 /** Items people can still find, message about and save. */
 const ON_SHOW = [ItemStatus.SELLING, ItemStatus.RESERVED];
 
@@ -38,7 +42,7 @@ export class MarketplaceService {
   async browse(f: BrowseItemsDto) {
     const page = f.page ?? 1;
     const limit = f.limit ?? PAGE_SIZE;
-    const q = this.items.createQueryBuilder('i').where('i.status = :selling', { selling: ItemStatus.SELLING });
+    const q = this.items.createQueryBuilder('i').innerJoin('i.seller', 'seller', 'seller.banned = false').where('i.status = :selling', { selling: ItemStatus.SELLING });
     if (f.q) q.andWhere('i.title ILIKE :q', { q: `%${f.q.replace(/[\\%_]/g, '\\$&')}%` });
     if (f.category) q.andWhere('i.category = :category', { category: f.category });
     if (f.condition?.length) q.andWhere('i.condition IN (:...condition)', { condition: f.condition });
@@ -55,20 +59,23 @@ export class MarketplaceService {
   }
 
   async item(id: string) {
-    const item = await this.items.findOne({ where: { id, status: Not(ItemStatus.REMOVED) }, relations: ['seller'] });
+    const item = await this.items.findOne({ where: { id, status: Not(ItemStatus.REMOVED), ...SELLER_OK }, relations: ['seller'] });
     if (!item) throw new NotFoundException("That item isn't on Marketplace any more.");
     return { ...toPublicItem(item), seller: toSellerCard(item.seller!, await this.soldBy(item.sellerId)) };
   }
 
   async seller(id: string) {
-    const user = await this.users.findOne({ where: { id } });
-    const all = user ? await this.items.find({ where: { sellerId: id, status: Not(ItemStatus.REMOVED) }, order: { createdAt: 'DESC' } }) : [];
+    const user = await this.users.findOne({ where: { id, banned: false } });
+    const latest = user && (await this.items.findOne({ where: { sellerId: id, status: Not(ItemStatus.REMOVED) }, order: { createdAt: 'DESC' } }));
     // Only people who have sold something here have a public page.
-    if (!user || !all.length) throw new NotFoundException("We couldn't find that seller.");
-    const selling = all.filter((i) => i.status === ItemStatus.SELLING);
+    if (!user || !latest) throw new NotFoundException("We couldn't find that seller.");
+    const [selling, sold] = await Promise.all([
+      this.items.find({ where: { sellerId: id, status: ItemStatus.SELLING }, order: { createdAt: 'DESC' }, take: MOST_FOR_SALE }),
+      this.soldBy(id),
+    ]);
     return {
-      ...toSellerCard(user, all.filter((i) => i.status === ItemStatus.SOLD).length),
-      area: `${all[0].area}, ${all[0].city}`,
+      ...toSellerCard(user, sold),
+      area: `${latest.area}, ${latest.city}`,
       items: selling.map(toPublicItem),
     };
   }
@@ -79,7 +86,7 @@ export class MarketplaceService {
 
   /** Opens the buyer's chat with the seller about this item, or finds the one they have. */
   async message(userId: string, id: string) {
-    const item = await this.items.findOne({ where: { id, status: In(ON_SHOW) } });
+    const item = await this.items.findOne({ where: { id, status: In(ON_SHOW), ...SELLER_OK } });
     if (!item) throw new NotFoundException("That item isn't for sale any more.");
     if (item.sellerId === userId) throw new BadRequestException('This is your own item.');
     const chat = await this.chats.createOrGet({ participantOneId: userId, participantTwoId: item.sellerId, itemId: id });
@@ -87,12 +94,12 @@ export class MarketplaceService {
   }
 
   async savedItems(userId: string) {
-    const rows = await this.saved.find({ where: { userId, item: { status: In(ON_SHOW) } }, relations: ['item'], order: { createdAt: 'DESC' } });
+    const rows = await this.saved.find({ where: { userId, item: { status: In(ON_SHOW), ...SELLER_OK } }, relations: ['item'], order: { createdAt: 'DESC' } });
     return rows.map((r) => toPublicItem(r.item!));
   }
 
   async save(userId: string, itemId: string) {
-    if (!(await this.items.exists({ where: { id: itemId, status: In(ON_SHOW) } }))) throw new NotFoundException("That item isn't for sale any more.");
+    if (!(await this.items.exists({ where: { id: itemId, status: In(ON_SHOW), ...SELLER_OK } }))) throw new NotFoundException("That item isn't for sale any more.");
     await this.saved.upsert({ userId, itemId }, ['userId', 'itemId']);
   }
 
@@ -106,6 +113,7 @@ export class MarketplaceService {
     if (!(await this.users.exists({ where: { id: sellerId, phoneNumberVerified: true } }))) {
       throw new ForbiddenException('Check your phone number before you sell.');
     }
+    if ((await this.items.count({ where: { sellerId, status: In(ON_SHOW) } })) >= MOST_FOR_SALE) throw new BadRequestException(`You can have up to ${MOST_FOR_SALE} items for sale. Delete one you no longer sell first.`);
     this.checkPhotos(dto.photos);
     return toSale(await this.items.save(this.items.create({ ...dto, deliveryFee: dto.canDeliver ? dto.deliveryFee : null, sellerId })));
   }
@@ -218,6 +226,6 @@ export class MarketplaceService {
   /** Photos must be files uploaded to TuCasa, never links to other sites. */
   private checkPhotos(photos: string[]) {
     const ours = `${this.config.get<string>('MINIO_ENDPOINT')}/${this.config.get<string>('MINIO_BUCKET_NAME')}/`;
-    if (photos.some((p) => !p.startsWith(ours))) throw new BadRequestException("One of the photos wasn't uploaded properly. Add it again.");
+    if (photos.some((p) => !p.startsWith(ours) || !/^[\w-]{1,80}(\.\w{1,5})?$/.test(p.slice(ours.length)))) throw new BadRequestException("One of the photos wasn't uploaded properly. Add it again.");
   }
 }

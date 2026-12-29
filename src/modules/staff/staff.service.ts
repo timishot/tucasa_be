@@ -199,7 +199,8 @@ export class StaffService implements OnApplicationBootstrap {
     try {
       const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
       if (oncePerHour && by && (await this.logs.existsBy({ staffId: by.userId, did: e.did, itemId: e.itemId ?? IsNull(), createdAt: MoreThan(hourAgo) }))) return;
-      await this.logs.insert({ staffId: by?.userId ?? null, staffName: by ? (personName(by.user) ?? 'Staff') : 'TuCasa', ...e });
+      // Cut to what the columns hold: a long name must never keep something out of the log.
+      await this.logs.insert({ ...e, staffId: by?.userId ?? null, staffName: (by ? (personName(by.user) ?? 'Staff') : 'TuCasa').slice(0, 160), item: e.item?.slice(0, 200) ?? null });
     } catch (err) {
       this.logger.error(`Not logged: ${e.did} (${(err as Error).message})`);
     }

@@ -51,7 +51,7 @@ export class DocumentsService {
   async open(url: string | null | undefined): Promise<string> {
     if (url?.startsWith(PRIVATE_FILE)) return this.store.privateLink(url.slice(PRIVATE_FILE.length));
     // Sent before documents were private, and not moved yet.
-    if (url && /^https?:\/\//.test(url)) return url;
+    if (url && this.store.isOurs(url)) return url;
     throw new NotFoundException('Document not found');
   }
 

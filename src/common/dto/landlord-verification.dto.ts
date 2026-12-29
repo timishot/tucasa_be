@@ -28,6 +28,12 @@ export class DecideCertificateDto {
   @IsString()
   @MaxLength(300)
   reason?: string;
+
+  /** `certificate.seen` from the page they looked at. Needed to say yes. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  seen?: string;
 }
 
 export class RejectIdentityVerificationDto {

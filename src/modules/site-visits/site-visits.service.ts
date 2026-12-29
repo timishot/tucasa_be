@@ -6,12 +6,16 @@ import { Property, PropertyStatus } from '@entities/property/property.entity';
 import { OPEN_VISIT, SiteVisit, SiteVisitStatus as S } from '@entities/site-visit/site-visit.entity';
 import type { BookSiteVisitDto, CancelSiteVisitDto, SuggestSiteVisitDto, WhoShowsDto } from '@/common/dto/site-visit.dto';
 import { personName } from '@/common/utils/format';
+import { limit } from '@/common/utils/limits';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { addDays, todayInLagos } from '@/modules/booking/tenancy';
 import { StaffService } from '@/modules/staff/staff.service';
 import { VisitNoticesService } from './visit-notices.service';
 import { VisitRotaService } from './visit-rota.service';
 import { CHECK_MINUTES, DAYS_AHEAD, haveReady, LISTING_MINUTES } from './visit-rules';
+
+/** Each one can text and email people. */
+const CHANGES_A_DAY = 40;
 
 type Waiting = Pick<Property, 'status' | 'forLandlordSince' | 'removedAt' | 'listForMe' | 'filledAt'>;
 
@@ -163,6 +167,10 @@ export class SiteVisitsService {
     return this.briefly(ids);
   }
 
+  private count(user: Pick<Users, 'id'>) {
+    return limit(this.visits.manager, `site-visits:${user.id}`, CHANGES_A_DAY, 'day', "You've changed visits a lot today. Try again tomorrow, or call us.");
+  }
+
   private who(dto: WhoShowsDto, side: 'landlord' | 'agent', agentId: string | null) {
     if (dto.shownBy === 'agent' && !agentId) throw new BadRequestException('No agent looks after this home');
     return { shownBy: dto.shownBy, showerName: dto.shownBy === 'other' ? dto.showerName! : null, showerPhone: dto.shownBy === 'other' ? dto.showerPhone! : null };
@@ -173,6 +181,7 @@ export class SiteVisitsService {
     const { home, side, agentId } = await this.mine(user, propertyId);
     if (!waitsForVisit(home)) throw new BadRequestException("This home isn't waiting for a visit");
     const [zone, start, who] = [await this.zoneOf(home), new Date(dto.startsAt), this.who(dto, side, agentId)];
+    await this.count(user);
     const { visit, old } = await this.rota.one(async (m) => {
       const open = await m.findOne(SiteVisit, { where: { propertyId, status: In(OPEN_VISIT) } });
       this.mayChange(open);
@@ -209,18 +218,21 @@ export class SiteVisitsService {
     const today = todayInLagos();
     if (dto.day <= today || dto.day > addDays(today, DAYS_AHEAD)) throw new BadRequestException('Pick a day in the next four weeks');
     const [zone, who] = [await this.zoneOf(home), this.who(dto, side, agentId)];
-    const { visit, old } = await this.rota.one(async (m) => {
+    await this.count(user);
+    const { visit, old, again } = await this.rota.one(async (m) => {
       const open = await m.findOne(SiteVisit, { where: { propertyId, status: In(OPEN_VISIT) } });
       this.mayChange(open);
       const before = open?.status === S.BOOKED ? { ...open } : null;
+      const again = open?.status === S.SUGGESTED && open.suggestedDay === dto.day && open.suggestedPart === dto.part;
       const next = Object.assign(open ?? m.create(SiteVisit, { propertyId, ...visitFor(home) }), who, {
         zoneId: zone.id, status: S.SUGGESTED, startsAt: null, staffId: null, staffSince: null, wasStaffId: null, gotItAt: null, nudgedAt: null, toMoveSince: null,
         bookedById: user.id, suggestedDay: dto.day, suggestedPart: dto.part, note: dto.note || null, dayBeforeToldAt: null, hourBeforeToldAt: null,
       });
-      return { visit: await m.save(SiteVisit, next), old: before };
+      return { visit: await m.save(SiteVisit, next), old: before, again };
     });
     if (old) void this.notices.staffFreed(old as SiteVisit, 'They suggested another time.');
-    void this.notices.suggested(visit);
+    // The City leads already know about this one.
+    if (!again) void this.notices.suggested(visit);
     return this.view(visit, home);
   }
 

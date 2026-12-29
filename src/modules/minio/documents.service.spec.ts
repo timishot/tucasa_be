@@ -12,6 +12,7 @@ const upload = (buffer: Buffer) => ({ buffer, originalname: 'x', mimetype: 'imag
 function setUp() {
   const files = new Map<string, string>();
   const store = {
+    isOurs: (url: string) => url.startsWith('https://files.test/homes/'),
     putPrivate: async (key: string, _: Buffer, type: string) => void files.set(key, type),
     privateFile: async (key: string) => (files.has(key) ? { type: files.get(key)!, bytes: 6 } : null),
     privateLink: async (key: string) => `https://signed.test/${key}`,

@@ -142,7 +142,8 @@ services:
     image: traefik:v3.6.4
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      # The dashboard has no log-in, so only this computer can open it.
+      - "127.0.0.1:8080:8080"
       - "80:80"
       - "443:443"
     volumes:
@@ -183,10 +184,11 @@ services:
     environment:
       TZ: Africa/Lagos
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      # Read only when the database is first made. To change it later, change it in Postgres too.
+      POSTGRES_PASSWORD: ${DEV_DB_PASSWORD:-postgres}
       POSTGRES_DB: tu_casa_dev
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_dev_data:/var/lib/postgresql/data
     networks:
@@ -204,13 +206,11 @@ services:
       PORT: 3001
       NODE_OPTIONS: "--unhandled-rejections=strict"
       POSTGRESQL_USERNAME: postgres
-      POSTGRESQL_PASSWORD: postgres
+      POSTGRESQL_PASSWORD: ${DEV_DB_PASSWORD:-postgres}
       POSTGRESQL_DATABASE: tu_casa_dev
       POSTGRESQL_HOST: postgres
       POSTGRESQL_PORT: 5432
       PGADMIN_CONFIG_MAX_LOGIN_ATTEMPTS: 100
-      JWT_SECRET: dev-secret-key-not-for-production
-      JWT_EXPIRES_IN: 7d
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       GOOGLE_CALLBACK_URL: https://api.dev.tucasa.local/auth/google/callback
@@ -231,7 +231,7 @@ services:
       MINIO_PRIVATE_BUCKET_NAME: ${MINIO_PRIVATE_BUCKET_NAME:-}
       MINIO_REGION: ${MINIO_REGION}
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     volumes:
       - .:/usr/src/app
       - /usr/src/app/node_modules
@@ -253,11 +253,11 @@ services:
     restart: unless-stopped
     environment:
       TZ: Africa/Lagos
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_USER: ${DEV_MINIO_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${DEV_MINIO_PASSWORD:-minioadmin}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
     command: server /data --console-address ":9001"

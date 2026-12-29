@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { corsOrigin } from '@/config/origins.config';
 import { originCheck } from '@/common/middleware/origin-check';
 import { ValidationPipe } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { apiReference } from '@scalar/nestjs-api-reference';
@@ -9,7 +10,7 @@ import { apiReference } from '@scalar/nestjs-api-reference';
 async function bootstrap() {
   console.log('🚀 Starting Tu Casa API...');
 
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
     rawBody: true,
     bodyParser: true,
@@ -25,6 +26,8 @@ async function bootstrap() {
   });
 
   app.use(originCheck);
+  // Only our own proxy may say who a request is from, so nobody gets round a limit by making up an address.
+  app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
 
   // Global validation pipe
   app.useGlobalPipes(

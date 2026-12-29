@@ -264,7 +264,7 @@ export class VerificationController {
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Accept a CAC certificate, or turn it down with a reason' })
   decideCertificate(@Param('landlordId', ParseUUIDPipe) landlordId: string, @Body() dto: DecideCertificateDto, @CurrentUser() user: Users) {
-    return this.verificationService.decideCertificate(landlordId, dto.yes, user.id, dto.reason);
+    return this.verificationService.decideCertificate(landlordId, dto.yes, user.id, dto.reason, dto.seen);
   }
 
   @Put('identity/:landlordId/approve')

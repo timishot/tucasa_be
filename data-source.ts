@@ -4,6 +4,7 @@
 import 'dotenv/config';
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
+import { dbPassword } from './src/config/db-password';
 
 export default new DataSource({
   type: 'postgres',
@@ -11,7 +12,7 @@ export default new DataSource({
   port: parseInt(process.env.POSTGRESQL_PORT || '5432', 10),
   database: process.env.POSTGRESQL_DATABASE || 'postgres',
   username: process.env.POSTGRESQL_USERNAME || 'postgres',
-  password: process.env.POSTGRESQL_PASSWORD || 'postgres',
+  password: dbPassword(),
   entities: ['src/database/entities/**/*.entity.ts'],
   migrations: ['src/database/migrations/*.ts'],
   synchronize: false,

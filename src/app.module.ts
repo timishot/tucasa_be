@@ -10,7 +10,6 @@ import { MailService } from './modules/mail/mail.service';
 import { AuthModule } from '@thallesp/nestjs-better-auth';
 import { createAuthConfig } from '@/lib/auth';
 import { Connection, DataSource } from 'typeorm';
-import jwtConfig from '@/config/jwt.config';
 import { UsersModule } from '@/modules/user/user.module';
 import { LandlordsModule } from '@/modules/landords/landlords.module';
 import { TenantsModule } from '@/modules/tenants/tenants.module';
@@ -65,7 +64,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     ScheduleModule.forRoot(),
     ConfigModule.forRoot({
       isGlobal: true,
-      load: [databaseConfig, mailConfig, jwtConfig, minioConfig],
+      load: [databaseConfig, mailConfig, minioConfig],
       envFilePath: '.env',
     }),
     TypeOrmModule.forRootAsync({

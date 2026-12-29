@@ -17,4 +17,10 @@ describe('upload links', () => {
     const { uploadUrl } = await store().getPresignedUploadUrl(type);
     expect(new URL(uploadUrl).searchParams.get('X-Amz-SignedHeaders')?.split(';')).toContain('content-type');
   });
+
+  it('takes one size only, up to the limit', async () => {
+    const { uploadUrl } = await store().getPresignedUploadUrl('image/png', 1234);
+    expect(new URL(uploadUrl).searchParams.get('X-Amz-SignedHeaders')?.split(';')).toContain('content-length');
+    for (const bytes of [0, -1, NaN, 16 * 1024 * 1024]) await expect(store().getPresignedUploadUrl('image/png', bytes)).rejects.toBeInstanceOf(BadRequestException);
+  });
 });

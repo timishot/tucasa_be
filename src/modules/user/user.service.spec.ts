@@ -3,7 +3,7 @@ import { UsersService } from './user.service';
 
 const saved = { id: '1', email: 'ada@example.test', firstName: 'Ada' };
 const setUp = (locked = false) => {
-  const repo = { findOne: jest.fn(async ({ where }: any) => (where.email ? { id: '2' } : { ...saved })), save: jest.fn(async (u: any) => u) };
+  const repo = { findOne: jest.fn(async ({ where }: any) => (where.email ? { id: '2' } : { ...saved })), update: jest.fn() };
   return { repo, users: new UsersService(repo as never, { nameIsLocked: async () => locked } as never) };
 };
 

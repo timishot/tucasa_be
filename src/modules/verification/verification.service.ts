@@ -127,13 +127,14 @@
 // modules/verification/verification.service.ts
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 
 import {
   SubmitIdentityVerificationDto,
@@ -144,7 +145,7 @@ import {
 } from '@entities/landlord/landlord-verification.entity';
 import { Landlord, LandlordType } from '@entities/landlord/landlord.entity';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { idFileType, type UploadedDocument } from '@/common/utils/file-type';
 import { MinioService, PRIVATE_FILE } from '@/modules/minio/minio.service';
 
@@ -265,14 +266,28 @@ export class VerificationService {
     return this.getVerificationStatus(landlordId);
   }
 
-  async decideCertificate(landlordId: string, yes: boolean, staffId: string, reason?: string) {
+  /** Changes whenever the certificate or the company's details do. */
+  private seenOf(landlord: Landlord, cacDocumentKey: string | null) {
+    const { businessName, cacNumber, businessRole, officeAddress } = landlord;
+    return createHash('sha256').update(JSON.stringify([cacDocumentKey, businessName, cacNumber, businessRole, officeAddress])).digest('hex');
+  }
+
+  async decideCertificate(landlordId: string, yes: boolean, staffId: string, reason?: string, seen?: string) {
     if (!yes && !reason?.trim()) throw new BadRequestException('Say why, so they know what to send');
     const verification = await this.findByLandlordId(landlordId);
     if (!verification) throw new NotFoundException('Verification not found');
-    const done = await this.verificationRepo.update(
-      { id: verification.id, cacStatus: 'pending' },
-      { cacStatus: yes ? 'verified' : 'rejected', cacReason: yes ? null : reason!.trim(), cacDecidedAt: new Date(), cacDecidedBy: staffId },
-    );
+    const done = await this.verificationRepo.manager.transaction(async (m) => {
+      // Locked, so the details can't change between this look and the answer.
+      const landlord = await m.findOneOrFail(Landlord, { where: { id: landlordId }, lock: { mode: 'pessimistic_write' } });
+      const now = await m.findOneOrFail(LandlordVerification, { where: { id: verification.id } });
+      if (yes && now.cacStatus === 'pending' && seen !== this.seenOf(landlord, now.cacDocumentKey))
+        throw new ConflictException({ code: 'DETAILS_CHANGED', message: 'They changed their company details or certificate while you were looking. Open it again and check.' });
+      return m.update(
+        LandlordVerification,
+        { id: verification.id, cacStatus: 'pending', cacDocumentKey: now.cacDocumentKey ?? IsNull() },
+        { cacStatus: yes ? 'verified' : 'rejected', cacReason: yes ? null : reason!.trim(), cacDecidedAt: new Date(), cacDecidedBy: staffId },
+      );
+    });
     if (!done.affected) throw new BadRequestException('There is no certificate waiting to be checked');
     await this.tellLandlord(
       landlordId,
@@ -448,7 +463,7 @@ export class VerificationService {
 
       certificate:
         landlord?.type === LandlordType.AGENCY
-          ? { state: v.cacStatus, reason: v.cacReason, decidedAt: v.cacDecidedAt, url: v.cacDocumentKey ? await this.files.privateLink(v.cacDocumentKey) : null }
+          ? { state: v.cacStatus, reason: v.cacReason, decidedAt: v.cacDecidedAt, seen: this.seenOf(landlord, v.cacDocumentKey), url: v.cacDocumentKey ? await this.files.privateLink(v.cacDocumentKey) : null }
           : null,
 
       createdAt: v.createdAt,

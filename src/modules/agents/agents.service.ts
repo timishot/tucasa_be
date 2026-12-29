@@ -10,7 +10,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, MoreThan, Repository } from 'typeorm';
+import { DataSource, In, IsNull, MoreThan, Raw, Repository } from 'typeorm';
+import { limit } from '@/common/utils/limits';
 import { Users } from '@database/entities';
 import { Role } from '@/common/enums/role.enum';
 import { Landlord } from '@entities/landlord/landlord.entity';
@@ -51,7 +52,6 @@ import {
   MarkCommissionPaidDto,
   CreateAgentRequestDto,
   CreateAssignmentDto,
-  CreateTucasaAgentDto,
   InviteAgentDto,
   UpdateAgentDto,
   UpdateAssignmentDto,
@@ -64,7 +64,7 @@ import { Viewing, ViewingStatus } from '@entities/viewing/viewing.entity';
 import { shareStage } from '@/common/utils/working-days';
 import { bankProblem } from '@/modules/payouts/bank-problem';
 import { accountWaitsUntil } from '@/modules/payouts/payout-holds';
-import { inspectionEarnings } from '@/modules/payouts/inspection-earnings';
+import { inspectionEarnings, newestMoneyFirst } from '@/modules/payouts/inspection-earnings';
 import { takenDownHomes } from '@/modules/viewings/taken-down';
 import { agentCutAt, type Accepted } from './agent-cut';
 import { getAllowedOrigins } from '@/config/origins.config';
@@ -89,6 +89,10 @@ const toPublicUser = (user?: Users | null): PublicUser | null =>
     : null;
 
 const lower = (s: string) => `${s.charAt(0).toLowerCase()}${s.slice(1)}`;
+
+/** Emails to agents a landlord may send in a day, and how many one address may get from everyone. */
+const INVITES_A_DAY = 20;
+const INVITES_TO_ONE = 5;
 
 @Injectable()
 export class AgentsService {
@@ -206,48 +210,12 @@ export class AgentsService {
    * and creates the profile. Admins and landlords can't be made agents
    * (a landlord must remove their landlord profile first).
    */
-  async createTucasaAgent(dto: CreateTucasaAgentDto, adminId: string) {
-    const email = dto.email.trim().toLowerCase();
-    const user = await this.userRepo
-      .createQueryBuilder('u')
-      .where('LOWER(u.email) = :email', { email })
-      .getOne();
-    if (!user) {
-      throw new NotFoundException(
-        'No account uses this email. Ask the person to sign up first.',
-      );
-    }
-    if (user.role === Role.ADMIN) {
-      throw new BadRequestException('Admins cannot be agents');
-    }
-    if (await this.landlordRepo.exist({ where: { userId: user.id } })) {
-      throw new ConflictException('This account is a landlord');
-    }
-    if (await this.agentRepo.exist({ where: { userId: user.id } })) {
-      throw new ConflictException('This account is already an agent');
-    }
-
-    const saved = await this.dataSource.transaction(async (em) => {
-      await em.update(Users, { id: user.id }, { role: Role.AGENT });
-      return em.save(
-        em.create(AgentProfile, {
-          userId: user.id,
-          kind: AgentKind.TUCASA,
-          status: AgentStatus.ACTIVE,
-          defaultCommissionPct: TUCASA_AGENT_COMMISSION_PCT,
-          phoneNumber: dto.phoneNumber ?? user.phoneNumber,
-          areas: dto.areas,
-          bio: dto.bio,
-          createdById: adminId,
-        }),
-      );
-    });
-    saved.user = { ...user, role: Role.AGENT };
-    return this.agentView(saved, 0);
-  }
-
   async updateAgent(id: string, dto: UpdateAgentDto) {
     const agent = await this.findAgentOrFail(id);
+    // Someone who applied is let in, or not, on the applications page: after a meeting and an ID check.
+    const working = [AgentStatus.ACTIVE, AgentStatus.SUSPENDED];
+    if (dto.status !== undefined && !(working.includes(dto.status) && working.includes(agent.status)))
+      throw new ConflictException('Answer their application on the Applications page');
     Object.assign(agent, {
       ...(dto.status !== undefined && { status: dto.status }),
       ...(dto.phoneNumber !== undefined && { phoneNumber: dto.phoneNumber }),
@@ -487,9 +455,9 @@ export class AgentsService {
   // ─── Personal agents (landlord invites) ────────────────────
 
   /**
-   * A landlord invites someone to be their own agent. The person must
-   * already have a TuCasa account; the assignment stays pending until
-   * they accept, and only then does their account become an agent.
+   * A landlord invites someone to be their own agent. The answer is the same
+   * whether or not the email has an account: the invite waits with no agent,
+   * whoever owns that email sees it, and only accepting links their account.
    */
   async inviteAgent(landlordUserId: string, dto: InviteAgentDto) {
     const landlord = await this.landlordRepo.findOne({
@@ -499,89 +467,13 @@ export class AgentsService {
     if (!landlord) throw new NotFoundException('Landlord profile not found');
 
     const email = dto.email.trim().toLowerCase();
-    const user = await this.userRepo
-      .createQueryBuilder('u')
-      .where('LOWER(u.email) = :email', { email })
-      .getOne();
-    if (!user) return this.inviteByEmailOnly(landlord, landlordUserId, email, dto);
-    if (user.id === landlordUserId) {
-      throw new BadRequestException("You can't be your own agent");
-    }
-    if (user.role === Role.ADMIN) {
-      throw new BadRequestException('This account cannot be an agent');
-    }
-    if (await this.landlordRepo.exist({ where: { userId: user.id } })) {
-      throw new ConflictException('This account belongs to a landlord');
-    }
-
-    let agent = await this.agentRepo.findOne({ where: { userId: user.id } });
-    if (agent?.kind === AgentKind.TUCASA) {
-      throw new BadRequestException(
-        'This person is a TuCasa caretaker. Ask TuCasa for a caretaker instead.',
-      );
-    }
-    if (agent?.status === AgentStatus.SUSPENDED) {
-      throw new BadRequestException('This agent is suspended');
-    }
-    if (agent) {
-      const existing = await this.assignmentRepo.findOne({
-        where: [
-          { landlordId: landlord.id, agentId: agent.id, status: AssignmentStatus.ACTIVE },
-          { landlordId: landlord.id, agentId: agent.id, status: AssignmentStatus.PENDING },
-        ],
-      });
-      if (existing) throw new ConflictException('You have already added this agent');
-    } else {
-      // The profile exists from the invite on; the role changes on accept.
-      agent = await this.agentRepo.save(
-        this.agentRepo.create({
-          userId: user.id,
-          kind: AgentKind.PERSONAL,
-          status: AgentStatus.ACTIVE,
-          defaultCommissionPct: dto.commissionPct,
-          phoneNumber: user.phoneNumber,
-          createdById: landlordUserId,
-        }),
-      );
-    }
-
-    const saved = await this.assignmentRepo.save(
-      this.assignmentRepo.create({
-        landlordId: landlord.id,
-        agentId: agent.id,
-        propertyIds: dto.propertyIds?.length ? dto.propertyIds : null,
-        commissionPct: dto.commissionPct,
-        permissions: this.permissionsOrDefault(dto.permissions),
-        checksListings: dto.checksListings ?? true,
-        status: AssignmentStatus.PENDING,
-        source: AssignmentSource.LANDLORD_INVITE,
-        inviteEmail: email,
-        createdById: landlordUserId,
-      }),
-    );
-    this.sendInviteEmail(landlord, saved, user.email);
-    return this.getAssignment(saved.id);
-  }
-
-  /**
-   * Invite an email with no account yet. The invite waits with no agent;
-   * whoever signs up with that email sees it and can accept it.
-   */
-  private async inviteByEmailOnly(
-    landlord: Landlord,
-    landlordUserId: string,
-    email: string,
-    dto: InviteAgentDto,
-  ) {
-    const existing = await this.assignmentRepo.findOne({
-      where: {
-        landlordId: landlord.id,
-        inviteEmail: email,
-        agentId: IsNull(),
-        status: AssignmentStatus.PENDING,
-      },
-    });
-    if (existing) throw new ConflictException('You have already invited this email');
+    await limit(this.dataSource, `agent-invites:${landlordUserId}`, INVITES_A_DAY, 'day', "You've invited a lot of agents today. Try again tomorrow.");
+    await limit(this.dataSource, `agent-invites-to:${email}`, INVITES_TO_ONE, 'day', 'This person has had a few invites today. Try again tomorrow.');
+    if (email === landlord.user?.email?.trim().toLowerCase()) throw new BadRequestException("You can't be your own agent");
+    const theirs = { landlordId: landlord.id };
+    if (await this.assignmentRepo.exists({ where: { ...theirs, status: AssignmentStatus.ACTIVE, agent: { user: { email: Raw((c) => `LOWER(${c}) = :email`, { email }) } } } }))
+      throw new ConflictException('You have already added this agent');
+    if (await this.assignmentRepo.exists({ where: { ...theirs, status: AssignmentStatus.PENDING, inviteEmail: email } })) throw new ConflictException('You have already invited this email');
 
     const saved = await this.assignmentRepo.save(
       this.assignmentRepo.create({
@@ -767,21 +659,13 @@ export class AgentsService {
       relations: ['agent', 'agent.user', 'landlord', 'landlord.user'],
     });
     if (!a) throw new NotFoundException('Invitation not found');
-    const email = a.agent?.user?.email ?? a.inviteEmail;
-    const hasAccount =
-      !!a.agentId ||
-      (!!email &&
-        (await this.userRepo
-          .createQueryBuilder('u')
-          .where('LOWER(u.email) = :email', { email: email.toLowerCase() })
-          .getExists()));
+    // Not whether they have an account: the landlord can open this too.
     return {
       id: a.id,
       status: a.status,
       landlordName: this.landlordName(a.landlord),
       commissionPct: a.commissionPct,
-      email,
-      hasAccount,
+      email: a.inviteEmail,
     };
   }
 
@@ -1364,7 +1248,7 @@ export class AgentsService {
       return { ...view, kind: 'rent' as const, payoutFailure: failed ? bankProblem(last.failureReason) : null };
     });
     const inspections = (await inspectionEarnings(this.dataSource, userId)).map((e) => ({
-      id: `inspection:${e.viewing.id}`,
+      id: e.id,
       kind: 'inspection' as const,
       amountKobo: e.amountKobo,
       stage: e.stage,
@@ -1372,18 +1256,18 @@ export class AgentsService {
       releasedAt: e.releasedAt,
       refundedAt: null,
       toRecover: false,
-      paidByTenantAt: e.viewing.startsAt,
+      paidByTenantAt: null,
       currency: 'NGN',
       payoutFailure: e.failure,
       booking: {
-        id: e.viewing.bookingId,
+        id: e.id,
         bookingReference: null,
         moveInDate: null,
-        tenant: toPublicUser(e.viewing.tenant),
-        property: e.viewing.property ? this.propertyCard(e.viewing.property) : null,
+        tenant: null,
+        property: e.property ? this.propertyCard(e.property) : null,
       },
     }));
-    const items = [...shares, ...inspections].sort((a, b) => Number(b.paidByTenantAt ?? 0) - Number(a.paidByTenantAt ?? 0));
+    const items = [...shares, ...inspections].sort(newestMoneyFirst);
     const sum = (stage: string) =>
       items.filter((i) => i.stage === stage).reduce((t, i) => t + i.amountKobo, 0);
     return {
@@ -1642,7 +1526,7 @@ export class AgentsService {
   private async notifyInviteAnswered(assignmentId: string, invitee: Users, accepted: boolean) {
     try {
       const a = await this.loadAssignment(assignmentId);
-      const name = this.nameOf(invitee);
+      const name = accepted ? this.nameOf(invitee) : (a?.inviteEmail ?? 'The agent you invited');
       this.notify(
         a?.landlord?.user?.email,
         accepted ? `${name} is now your agent` : `${name} declined to be your agent`,

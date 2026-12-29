@@ -1,6 +1,7 @@
 import { registerAs } from '@nestjs/config';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { join } from 'path';
+import { dbPassword } from './db-password';
 
 export default registerAs('database', (): TypeOrmModuleOptions => {
   const synchronize =
@@ -13,7 +14,7 @@ export default registerAs('database', (): TypeOrmModuleOptions => {
     port: parseInt(process.env.POSTGRESQL_PORT || '5432', 10),
     database: process.env.POSTGRESQL_DATABASE || 'postgres',
     username: process.env.POSTGRESQL_USERNAME || 'postgres',
-    password: process.env.POSTGRESQL_PASSWORD || 'postgres',
+    password: dbPassword(),
     autoLoadEntities: true,
     // Auto-sync rewrites the schema to match the entities on every start,
     // which can drop columns/data, and it misses what only the migrations add

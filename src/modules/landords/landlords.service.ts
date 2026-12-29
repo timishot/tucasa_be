@@ -12,6 +12,7 @@ import {
   LandlordStatus,
   LandlordType,
 } from '@entities/landlord/landlord.entity';
+import { LandlordVerification } from '@entities/landlord/landlord-verification.entity';
 import { Users } from '@database/entities';
 import { Role } from '@/common/enums/role.enum';
 import {
@@ -169,8 +170,12 @@ export class LandlordsService {
   async updateSelf(id: string, dto: UpdateLandlordDto): Promise<Landlord> {
     const landlord = await this.findById(id);
 
+    // An agency also has its company checked, so nobody switches between the two by themselves.
+    if (dto.type !== undefined && landlord.type && dto.type !== landlord.type)
+      throw new ConflictException({ code: 'TYPE_FIXED', message: 'Write to us to change between a person and an agency.' });
+
     // Only allow specific fields for self-update
-    const allowedFields = ['phoneNumber', 'country', 'type'];
+    const allowedFields = ['phoneNumber', 'country', ...(landlord.type ? [] : ['type'])];
     const updates: any = {};
 
     for (const field of allowedFields) {
@@ -179,8 +184,8 @@ export class LandlordsService {
       }
     }
 
-    Object.assign(landlord, updates);
-    const saved = await this.landlordRepo.save(landlord);
+    if (Object.keys(updates).length) await this.landlordRepo.update(id, updates);
+    const saved = await this.findById(id);
     await this.syncUserRole(landlord.userId, saved.type);
     return saved;
   }
@@ -190,10 +195,13 @@ export class LandlordsService {
     const landlord = await this.findByUserId(userId);
     if (!landlord) throw new NotFoundException('Landlord profile not found');
     if (landlord.type !== LandlordType.AGENCY) throw new BadRequestException('Only agencies have business details');
-    if (landlord.verification?.cacStatus === 'verified') {
-      throw new ConflictException({ code: 'BUSINESS_CHECKED', message: 'We have checked these details. Write to us to change them.' });
-    }
-    await this.landlordRepo.update(landlord.id, { ...business });
+    await this.landlordRepo.manager.transaction(async (m) => {
+      // Staff answering the certificate wait for this, and this waits for them.
+      await m.findOne(Landlord, { where: { id: landlord.id }, select: { id: true }, lock: { mode: 'pessimistic_write' } });
+      const check = await m.findOne(LandlordVerification, { where: { landlordId: landlord.id }, select: { id: true, cacStatus: true } });
+      if (check?.cacStatus === 'verified') throw new ConflictException({ code: 'BUSINESS_CHECKED', message: 'We have checked these details. Write to us to change them.' });
+      await m.update(Landlord, landlord.id, { ...business });
+    });
     return (await this.findByUserId(userId))!;
   }
 

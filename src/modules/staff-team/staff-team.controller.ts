@@ -9,7 +9,7 @@ import { AnyStaff, StaffCan } from '@/modules/staff/staff-can';
 import { powersOf } from '@/modules/staff/staff-powers';
 import { ActivityService } from './activity.service';
 import { AreasService } from './areas.service';
-import { ActivityQueryDto, EditAreaDto, EditStaffDto, InviteStaffDto, JoinStaffDto, MaintenanceDto, NoticeSettingsDto, OpenAreaDto, PutOffAreaDto, SaveZonesDto, SettlementDto } from './staff-team.dto';
+import { ActivityQueryDto, EditAreaDto, EditStaffDto, InviteStaffDto, JoinStaffDto, MaintenanceDto, NoticeSettingsDto, OpenAreaDto, PutOffAreaDto, SaveZonesDto, SettlementDto, TurnOffDto } from './staff-team.dto';
 import { StaffSettingsService } from './staff-settings.service';
 import { StaffTeamService } from './staff-team.service';
 
@@ -66,8 +66,8 @@ export class StaffTeamController {
   @Post('team/:id/off')
   @HttpCode(200)
   @StaffCan('ops_staff')
-  turnOff(@Me() me: StaffMember, @Param('id', ParseUUIDPipe) id: string) {
-    return this.team.turnOff(me, id);
+  turnOff(@Me() me: StaffMember, @Param('id', ParseUUIDPipe) id: string, @Body() dto: TurnOffDto) {
+    return this.team.turnOff(me, id, dto?.why);
   }
 
   @Post('team/:id/on')
