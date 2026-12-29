@@ -6,6 +6,7 @@ import {
   IsUUID,
   IsNumber,
   IsNotEmpty,
+  MaxLength,
   Min,
   Max,
 } from 'class-validator';
@@ -16,6 +17,10 @@ import {
   CalculationType,
 } from '@entities/property/rental-conditions.entity';
 
+/** Extra fees one home can have. They're all written into its agreement. */
+export const MOST_FEES = 20;
+export const TOO_MANY_FEES = `A home can have up to ${MOST_FEES} extra fees`;
+
 export class CreateCustomFeeDto {
   @ApiProperty({
     example: 'Parking Fee',
@@ -24,6 +29,7 @@ export class CreateCustomFeeDto {
   })
   @IsNotEmpty()
   @IsString()
+  @MaxLength(100, { message: 'Keep the name of a fee to 100 characters' })
   name: string;
 
   @ApiPropertyOptional({
@@ -33,6 +39,7 @@ export class CreateCustomFeeDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   description?: string;
 
   @ApiPropertyOptional({
@@ -90,6 +97,7 @@ export class UpdateCustomFeeDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(100, { message: 'Keep the name of a fee to 100 characters' })
   name?: string;
 
   @ApiPropertyOptional({
@@ -99,6 +107,7 @@ export class UpdateCustomFeeDto {
   })
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   description?: string;
 
   @ApiPropertyOptional({

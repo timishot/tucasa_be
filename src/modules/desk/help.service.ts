@@ -6,7 +6,7 @@ import { MessageReport, Warning, type ReportDecision, type ReportWhy } from '@en
 import type { StaffMember } from '@entities/staff/staff-member.entity';
 import { personName } from '@/common/utils/format';
 import { MailService } from '@/modules/mail/mail.service';
-import { LANDLORD_ZONES_OF_USER, TENANT_ZONES } from '@/modules/staff/staff-items.service';
+import { PERSON_ZONES } from '@/modules/staff/staff-items.service';
 import { covers } from '@/modules/staff/staff-powers';
 import { StaffService } from '@/modules/staff/staff.service';
 import { tellLeads } from '@/modules/staff/tell-staff';
@@ -16,7 +16,7 @@ import { checksAs, Filter, homeAs, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 import { AGENT } from './booking-list.service';
 
-const ZONES = `COALESCE(${TENANT_ZONES} || ${LANDLORD_ZONES_OF_USER}, '{}')`;
+const ZONES = `COALESCE(${PERSON_ZONES}, '{}')`;
 const LAST = `LEFT JOIN LATERAL (SELECT r."staffId", r."createdAt" FROM "support_replies" r WHERE r."messageId" = m."id" ORDER BY r."createdAt" DESC LIMIT 1) r ON true`;
 /** Null once we've answered and they haven't written again. */
 const WAITING = `CASE WHEN r."createdAt" IS NULL THEN m."createdAt" WHEN r."staffId" IS NULL THEN COALESCE((SELECT MIN(x."createdAt") FROM "support_replies" x WHERE x."messageId" = m."id" AND x."staffId" IS NULL

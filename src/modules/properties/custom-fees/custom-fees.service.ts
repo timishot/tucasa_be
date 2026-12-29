@@ -11,6 +11,8 @@ import { RentalConditions } from '@entities/property/rental-conditions.entity';
 import {
   CreateCustomFeeDto,
   UpdateCustomFeeDto,
+  MOST_FEES,
+  TOO_MANY_FEES,
 } from '@/common/dto/custom-fee.dto';
 
 @Injectable()
@@ -50,6 +52,8 @@ export class CustomFeesService {
         `Custom fee with name "${dto.name}" already exists for this rental condition`,
       );
     }
+
+    if ((await this.customFeeRepo.count({ where: { rentalConditionId } })) >= MOST_FEES) throw new ConflictException(TOO_MANY_FEES);
 
     // Create new custom fee
     const customFee = this.customFeeRepo.create({

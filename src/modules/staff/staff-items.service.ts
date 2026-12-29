@@ -21,6 +21,12 @@ export const LANDLORD_ZONES_OF_USER = `COALESCE((SELECT ${LANDLORD_ZONES} FROM "
 /** Where an agent looks after homes. None yet: any staff may act. */
 const AGENT_ZONES = `ARRAY(SELECT DISTINCT p."zoneId" FROM "property" p JOIN "agent_assignment" s ON s."landlordId" = p."landlordId" AND s."status" = 'active' AND (s."propertyIds" IS NULL OR p."id" = ANY(s."propertyIds"))
   WHERE s."agentId" = g."id" AND p."removedAt" IS NULL AND p."status"::text <> 'draft' AND p."zoneId" IS NOT NULL)`;
+/** The homes an agent looks after, by the agent's own account. */
+export const AGENT_ZONES_OF_USER = `COALESCE((SELECT ${AGENT_ZONES} FROM "agent_profile" g WHERE g."userId" = u."id" LIMIT 1), '{}')`;
+/** Everywhere someone who has homes, or looks after them, has one. */
+const HOST_ZONES = `${LANDLORD_ZONES_OF_USER} || ${AGENT_ZONES_OF_USER}`;
+/** Everywhere a person rents, owns or looks after a home. */
+export const PERSON_ZONES = `(${TENANT_ZONES} || ${HOST_ZONES})`;
 const ZONE = `ARRAY_REMOVE(ARRAY[p."zoneId"], NULL) AS zones`;
 
 const FIND: Partial<Record<StaffItem, string>> = {
@@ -31,9 +37,9 @@ const FIND: Partial<Record<StaffItem, string>> = {
   payment: `SELECT y."reference" AS name, ${ZONE} FROM "payments" y JOIN "bookings" b ON b."id" = y."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE y."id" = $1`,
   refund: `SELECT r."reference" AS name, ${ZONE} FROM "refunds" r JOIN "bookings" b ON b."id" = r."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE r."id" = $1`,
   refund_case: `SELECT c."reference" AS name, ${ZONE} FROM "refund_cases" c JOIN "bookings" b ON b."id" = c."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE c."id" = $1`,
-  bank_change: `SELECT ${PERSON} AS name, ${LANDLORD_ZONES_OF_USER} AS zones FROM "bank_changes" c JOIN "user" u ON u."id" = c."userId" WHERE c."id" = $1`,
+  bank_change: `SELECT ${PERSON} AS name, ${HOST_ZONES} AS zones FROM "bank_changes" c JOIN "user" u ON u."id" = c."userId" WHERE c."id" = $1`,
   allocation: `SELECT b."bookingReference" AS name, ${ZONE} FROM "payment_allocations" a JOIN "bookings" b ON b."id" = a."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE a."id" = $1`,
-  user: `SELECT ${PERSON} AS name, ${TENANT_ZONES} || ${LANDLORD_ZONES_OF_USER} AS zones FROM "user" u WHERE u."id" = $1`,
+  user: `SELECT ${PERSON} AS name, ${PERSON_ZONES} AS zones FROM "user" u WHERE u."id" = $1`,
   landlord: `SELECT ${PERSON} AS name, ${LANDLORD_ZONES} AS zones FROM "landlord" l JOIN "user" u ON u."id" = l."userId" WHERE l."id" = $1`,
   agent: `SELECT ${PERSON} AS name, ${AGENT_ZONES} AS zones FROM "agent_profile" g JOIN "user" u ON u."id" = g."userId" WHERE g."id" = $1`,
   flag: `SELECT ${HOME}, ${ZONE} FROM "property_flags" f JOIN "property" p ON p."id" = f."propertyId" WHERE f."id" = $1`,
@@ -44,7 +50,7 @@ const FIND: Partial<Record<StaffItem, string>> = {
   charge_report: `SELECT ${HOME}, ${ZONE} FROM "charge_reports" r JOIN "property" p ON p."id" = r."propertyId" WHERE r."id" = $1`,
   inspection: `SELECT ${HOME}, ${ZONE} FROM "viewings" v JOIN "property" p ON p."id" = v."propertyId" WHERE v."id" = $1`,
   missed: `SELECT ${HOME}, ${ZONE} FROM "missed_visits" m JOIN "viewings" v ON v."id" = m."viewingId" JOIN "property" p ON p."id" = v."propertyId" WHERE m."id" = $1`,
-  pause: `SELECT ${PERSON} AS name, ${LANDLORD_ZONES_OF_USER} AS zones FROM "visit_pauses" a JOIN "user" u ON u."id" = a."hostUserId" WHERE a."id" = $1`,
+  pause: `SELECT ${PERSON} AS name, ${HOST_ZONES} AS zones FROM "visit_pauses" a JOIN "user" u ON u."id" = a."hostUserId" WHERE a."id" = $1`,
   repair: `SELECT ${HOME}, ${ZONE} FROM "repairs" r JOIN "property" p ON p."id" = r."propertyId" WHERE r."id" = $1`,
   review: `SELECT ${HOME}, ${ZONE} FROM "review_reports" r JOIN "review" w ON w."id" = r."reviewId" JOIN "property" p ON p."id" = w."propertyId" WHERE r."id" = $1`,
   living: `SELECT ${HOME}, ${ZONE} FROM "living_mismatches" m JOIN "property" p ON p."id" = m."propertyId" WHERE m."id" = $1`,

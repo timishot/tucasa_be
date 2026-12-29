@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { StaffMember } from '@entities/staff/staff-member.entity';
-import { LANDLORD_ZONES_OF_USER, TENANT_ZONES } from '@/modules/staff/staff-items.service';
+import { PERSON_ZONES } from '@/modules/staff/staff-items.service';
 import { pagesOf } from '@/modules/staff/staff-pages';
 import { zonesSeen } from '@/modules/staff/staff-powers';
 import { homeAs, looksLike, personAs, typedParts } from './sql';
@@ -23,7 +23,7 @@ export class FindService {
     const pages = pagesOf(me);
     const name = personAs('u');
     const here = `($2::text[] IS NULL OR p."zoneId" = ANY($2))`;
-    const people = zones ? `(${this.zones.people(`(${TENANT_ZONES} || ${LANDLORD_ZONES_OF_USER})`, {}).replace(/\?/g, '$2')})` : '$2::text[] IS NULL';
+    const people = zones ? `(${this.zones.people(PERSON_ZONES, {}).replace(/\?/g, '$2')})` : '$2::text[] IS NULL';
     const [users, homes, bookings, payments] = await Promise.all([
       pages.includes('users') || pages.includes('landlords')
         ? this.ds.query(

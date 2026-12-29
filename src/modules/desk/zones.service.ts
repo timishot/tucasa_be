@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { StaffMember } from '@entities/staff/staff-member.entity';
-import { LANDLORD_ZONES_OF_USER, TENANT_ZONES } from '@/modules/staff/staff-items.service';
+import { PERSON_ZONES } from '@/modules/staff/staff-items.service';
 import { zonesSeen } from '@/modules/staff/staff-powers';
 import { StaffService } from '@/modules/staff/staff.service';
 
@@ -36,7 +36,7 @@ export class ZonesService {
 
   /** Where a person's own rentals or homes are, for the activity log. */
   async firstOf(userId: string): Promise<string | null> {
-    const [row] = await this.ds.query(`SELECT ${TENANT_ZONES} || ${LANDLORD_ZONES_OF_USER} AS zones FROM "user" u WHERE u."id" = $1`, [userId]);
+    const [row] = await this.ds.query(`SELECT ${PERSON_ZONES} AS zones FROM "user" u WHERE u."id" = $1`, [userId]);
     return row?.zones?.[0] ?? null;
   }
 }

@@ -8,6 +8,8 @@ import {
   IsNumber,
   ValidateNested,
   IsArray,
+  ArrayMaxSize,
+  MaxLength,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
@@ -19,7 +21,7 @@ import {
 } from '@entities/property/rental-conditions.entity';
 import { Type } from 'class-transformer';
 import { IsNaira } from '@/common/validators/is-naira';
-import { CreateCustomFeeDto, CustomFeeResponseDto } from './custom-fee.dto';
+import { CreateCustomFeeDto, CustomFeeResponseDto, MOST_FEES, TOO_MANY_FEES } from './custom-fee.dto';
 
 export class CreateRentalConditionsDto {
   // @ApiPropertyOptional({ example: '1500000', description: 'Rental price' })
@@ -41,6 +43,7 @@ export class CreateRentalConditionsDto {
   @ApiPropertyOptional({ example: 'Cleaning fee' })
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   miscellaneousDescription?: string;
 
   @ApiPropertyOptional({ enum: Frequency })
@@ -77,6 +80,7 @@ export class CreateRentalConditionsDto {
   @ApiPropertyOptional({ example: 'Security deposit' })
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   damageDescription?: string;
 
   // Cancellation Policy
@@ -175,6 +179,7 @@ export class CreateRentalConditionsDto {
   @ApiPropertyOptional({ type: [CreateCustomFeeDto] })
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(MOST_FEES, { message: TOO_MANY_FEES })
   @ValidateNested({ each: true })
   @Type(() => CreateCustomFeeDto)
   customFees?: CreateCustomFeeDto[];
@@ -199,6 +204,7 @@ export class UpdateRentalConditionsDto {
   @ApiPropertyOptional({ example: 'Cleaning fee' })
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   miscellaneousDescription?: string;
 
   @ApiPropertyOptional({ enum: Frequency })
@@ -234,6 +240,7 @@ export class UpdateRentalConditionsDto {
   @ApiPropertyOptional({ example: 'Security deposit' })
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   damageDescription?: string;
 
   @ApiPropertyOptional({ enum: CancellationPolicy })
@@ -324,6 +331,7 @@ export class UpdateRentalConditionsDto {
   @ApiPropertyOptional({ type: [CreateCustomFeeDto] })
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(MOST_FEES, { message: TOO_MANY_FEES })
   @ValidateNested({ each: true })
   @Type(() => CreateCustomFeeDto)
   customFees?: CreateCustomFeeDto[];

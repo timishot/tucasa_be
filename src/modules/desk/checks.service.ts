@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { StaffMember } from '@entities/staff/staff-member.entity';
-import { LANDLORD_ZONES_OF_USER, TENANT_ZONES } from '@/modules/staff/staff-items.service';
+import { PERSON_ZONES } from '@/modules/staff/staff-items.service';
 import type { ChecksDto } from './desk.dto';
 import { Filter, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
@@ -32,7 +32,7 @@ export class ChecksService {
     const zones = await this.zones.seen(me, q);
     const base = () => {
       const f = new Filter();
-      if (zones) f.and(this.zones.people(`(${TENANT_ZONES} || ${LANDLORD_ZONES_OF_USER})`, q), zones);
+      if (zones) f.and(this.zones.people(PERSON_ZONES, q), zones);
       return f;
     };
     const [f, all] = [base().and(`c."step" = ?`, status), base()];
