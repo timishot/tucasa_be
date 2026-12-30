@@ -12,8 +12,6 @@ yarn-debug.log*
 yarn-error.log*
 lerna-debug.log*
 
-# lock files
-package-lock.json
 
 # OS
 .DS_Store
