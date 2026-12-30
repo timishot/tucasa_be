@@ -7,6 +7,10 @@ export interface KnownItem {
   name: string;
   /** Empty when it isn't tied to a place. */
   zoneIds: string[];
+  /** For a part of a home, such as its costs: logged on the home itself, so it's in the home's History. */
+  homeId?: string;
+  /** "Parking fee" */
+  part?: string;
 }
 
 export const PERSON = `COALESCE(NULLIF(TRIM(CONCAT(u."firstName", ' ', u."lastName")), ''), u."name", u."email")`;
@@ -31,8 +35,8 @@ const ZONE = `ARRAY_REMOVE(ARRAY[p."zoneId"], NULL) AS zones`;
 
 const FIND: Partial<Record<StaffItem, string>> = {
   home: `SELECT ${HOME}, ${ZONE} FROM "property" p WHERE p."id" = $1`,
-  home_costs: `SELECT ${HOME}, ${ZONE} FROM "rental_conditions" c JOIN "property" p ON p."id" = c."propertyId" WHERE c."id" = $1`,
-  home_fee: `SELECT ${HOME}, ${ZONE} FROM "custom_fee" f JOIN "rental_conditions" c ON c."id" = f."rentalConditionId" JOIN "property" p ON p."id" = c."propertyId" WHERE f."id" = $1`,
+  home_costs: `SELECT ${HOME}, p."id" AS "homeId", ${ZONE} FROM "rental_conditions" c JOIN "property" p ON p."id" = c."propertyId" WHERE c."id" = $1`,
+  home_fee: `SELECT ${HOME}, p."id" AS "homeId", f."name" AS part, ${ZONE} FROM "custom_fee" f JOIN "rental_conditions" c ON c."id" = f."rentalConditionId" JOIN "property" p ON p."id" = c."propertyId" WHERE f."id" = $1`,
   booking: `SELECT b."bookingReference" AS name, ${ZONE} FROM "bookings" b JOIN "property" p ON p."id" = b."propertyId" WHERE b."id" = $1`,
   payment: `SELECT y."reference" AS name, ${ZONE} FROM "payments" y JOIN "bookings" b ON b."id" = y."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE y."id" = $1`,
   refund: `SELECT r."reference" AS name, ${ZONE} FROM "refunds" r JOIN "bookings" b ON b."id" = r."bookingId" JOIN "property" p ON p."id" = b."propertyId" WHERE r."id" = $1`,
@@ -74,6 +78,6 @@ export class StaffItemsService {
     if (!sql || !id || (looksUpById(item) && !isId(id))) return null;
     const [row] = await this.ds.query(sql, [id]);
     if (!row) return null;
-    return { name: row.name ?? homeName(row), zoneIds: row.zones ?? [] };
+    return { name: row.name ?? homeName(row), zoneIds: row.zones ?? [], homeId: row.homeId, part: row.part };
   }
 }

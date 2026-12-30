@@ -4,6 +4,7 @@ import type { StaffMember } from '@entities/staff/staff-member.entity';
 import { TUCASA_AGENT_COMMISSION_PCT } from '@entities/agent/agent-profile.entity';
 import { homeName, theHome } from '@/modules/notifications/notification-words';
 import { nairaFromKobo } from '@/common/utils/format';
+import { todayInLagos } from '@/modules/booking/tenancy';
 import { TENANT_CANCEL_HOURS } from '@/modules/refunds/cancellation-rules';
 import { NotificationsService } from '@/modules/notifications/notifications.service';
 import { StaffService } from '@/modules/staff/staff.service';
@@ -22,18 +23,23 @@ const OWED = `(
   SELECT a."id", CASE WHEN a."agentId" IS NULL THEN 'landlord' ELSE 'agent' END AS "kind", a."amountKobo"::bigint AS "amountKobo", a."bookingId", b."propertyId", COALESCE(g."userId", l."userId") AS "userId",
          COALESCE(a."availableAt", y."paidAt") AS "dueAt", a."releasedAt" AS "sentAt", a."refundedAt" IS NOT NULL AND a."releasedAt" IS NOT NULL AND a."recoveredAt" IS NULL AS "back",
          COALESCE(g."payoutBankName", l."payoutBankName") AS "bankName", COALESCE(g."payoutAccountNumber", l."payoutAccountNumber") AS "account",
-         a."status"::text = 'HELD' AS "open", a."status"::text = 'REFUNDED' AS "gone", o."status"::text AS "try", o."failureReason", a."type"::text AS "type"
+         a."status"::text = 'HELD' AS "open", a."status"::text = 'REFUNDED' AS "gone", o."status"::text AS "try", o."failureReason", a."type"::text AS "type",
+         g."id" AS "agentId", l."id" AS "landlordId", COALESCE(g."payoutAccountName", l."payoutAccountName") AS "accountName", o."updatedAt" AS "triedAt"
     FROM "payment_allocations" a JOIN "payments" y ON y."id" = a."paymentId" AND (y."status" = 'SUCCESS' OR a."refundedAt" IS NOT NULL) JOIN "bookings" b ON b."id" = a."bookingId"
     LEFT JOIN "agent_profile" g ON g."id" = a."agentId" LEFT JOIN "landlord" l ON a."agentId" IS NULL AND l."id"::text = a."beneficiaryId"::text
     LEFT JOIN LATERAL (SELECT o.* FROM "payouts" o WHERE o."allocationId" = a."id" ORDER BY o."createdAt" DESC LIMIT 1) o ON true
    WHERE a."type"::text IN ('RENT', 'AGENT_COMMISSION') OR (a."type"::text = 'CAUTION_FEE' AND a."beneficiaryType"::text = 'LANDLORD')
   UNION ALL
   SELECT v."id", 'inspection', v."hostShareKobo", v."bookingId", v."propertyId", v."hostUserId", v."startsAt" AT TIME ZONE 'Africa/Lagos', v."hostPaidAt", false,
-         COALESCE(g."payoutBankName", l."payoutBankName"), COALESCE(g."payoutAccountNumber", l."payoutAccountNumber"), v."hostPayout"::text IN ('due', 'held'), v."hostPayout"::text = 'refunded', CASE WHEN v."hostPayout"::text = 'held' THEN 'HELD' ELSE o."status"::text END, o."failureReason", 'INSPECTION'
+         COALESCE(g."payoutBankName", l."payoutBankName"), COALESCE(g."payoutAccountNumber", l."payoutAccountNumber"), v."hostPayout"::text IN ('due', 'held'), v."hostPayout"::text = 'refunded', CASE WHEN v."hostPayout"::text = 'held' THEN 'HELD' ELSE o."status"::text END, o."failureReason", 'INSPECTION',
+         g."id", l."id", COALESCE(g."payoutAccountName", l."payoutAccountName"), o."updatedAt"
     FROM "viewings" v LEFT JOIN "agent_profile" g ON g."userId" = v."hostUserId" LEFT JOIN "landlord" l ON l."userId" = v."hostUserId"
     LEFT JOIN LATERAL (SELECT o.* FROM "payouts" o WHERE o."viewingId" = v."id" ORDER BY o."createdAt" DESC LIMIT 1) o ON true
    WHERE v."hostPayout"::text IN ('due', 'held', 'paid') AND v."hostShareKobo" > 0
 ) o`;
+/** The last time we asked them for new bank details, and the last time they changed them. */
+const ASKED = `LEFT JOIN LATERAL (SELECT s."createdAt", s."staffName" FROM "staff_log" s WHERE s."itemType" = 'allocation' AND s."itemId" = o."id"::text AND s."did" LIKE 'Asked % for new bank details' ORDER BY s."createdAt" DESC LIMIT 1) ask ON true
+  LEFT JOIN LATERAL (SELECT MAX(c."confirmedAt") AS "at" FROM "bank_changes" c WHERE c."userId" = o."userId" AND c."status" = 'approved') ch ON true`;
 const PAYOUTS = `FROM ${OWED} LEFT JOIN "bookings" b ON b."id" = o."bookingId" JOIN "property" p ON p."id" = o."propertyId" JOIN "user" u ON u."id" = o."userId"`;
 const HOLD = holdSql(`(CASE WHEN o."kind" <> 'inspection' THEN o."bookingId" END)`, 'o."userId"', `(CASE WHEN o."kind" = 'inspection' THEN o."id" END)`);
 const HELD = `(o."try" = 'HELD' OR (${HOLD}) IS NOT NULL)`;
@@ -158,13 +164,16 @@ export class MoneyListService {
     const [r] = await this.payoutRows(f, 'LIMIT 1', false);
     if (!r) throw new NotFoundException('Payout not found');
     if (r.step !== 'failed') throw new ConflictException("This payout isn't waiting for new bank details");
+    // They're only sent one message a day about it, so asking twice would change nothing.
+    const today = todayInLagos();
+    if (r.askedAt && todayInLagos(new Date(r.askedAt)) === today) throw new ConflictException(`${r.name} was already asked today. You can remind them tomorrow.`);
     await this.notifications.tell(r.userId, {
-      key: `payout-bank:${id}:${new Date().toISOString().slice(0, 10)}`,
+      key: `payout-bank:${id}:${today}`,
       text: `We couldn't send you ${nairaFromKobo(r.amountKobo)} for ${theHome(r.home)}. Check your bank details and save them again, and we'll send it.`,
-      link: { label: 'Check bank details', href: r.kind === 'agent' ? '/earnings/bank' : '/landlord/money' },
+      link: { label: 'Check bank details', href: r.agentId ? '/earnings/bank' : '/landlord/money' },
       hosts: true,
     });
-    await this.staff.log(me, { did: `Asked ${r.name} for new bank details`, itemType: 'allocation', itemId: id, item: r.bookingReference ?? homeName(r.home) });
+    await this.staff.log(me, { did: `Asked ${r.name} for new bank details`, itemType: 'allocation', itemId: id, item: r.bookingReference ?? homeName(r.home), zoneId: r.home.zoneId, about: [r.userId] });
     return { ok: true };
   }
 
@@ -190,8 +199,9 @@ export class MoneyListService {
     return this.ds
       .query(
         `SELECT o."id", o."kind", o."type", o."amountKobo", o."dueAt", o."sentAt", o."bankName", RIGHT(o."account", 4) AS "last4", o."account" IS NOT NULL AS "hasBank", o."failureReason", ${PAYOUT_STEP} AS "step", CASE WHEN o."open" THEN COALESCE(${HOLD}, CASE WHEN o."try" = 'HELD' THEN 'inspection' END) END AS "hold",
-                o."userId", ${personAs('u')} AS "name", b."id" AS "bookingId", b."bookingReference" AS "bookingReference", ${homeAs()} AS "home"
-           ${PAYOUTS} ${f.sql} ORDER BY ${newest ? `o."sentAt" DESC NULLS LAST` : `o."dueAt" ASC NULLS LAST`}, o."id" ${page}`,
+                o."userId", ${personAs('u')} AS "name", o."agentId", o."landlordId", o."accountName", CASE WHEN o."try" IN ('FAILED', 'REVERSED') THEN o."triedAt" END AS "failedAt",
+                ask."createdAt" AS "askedAt", ask."staffName" AS "askedBy", CASE WHEN ch."at" > o."triedAt" THEN ch."at" END AS "newBankAt", b."id" AS "bookingId", b."bookingReference" AS "bookingReference", ${homeAs()} AS "home"
+           ${PAYOUTS} ${ASKED} ${f.sql} ORDER BY ${newest ? `o."sentAt" DESC NULLS LAST` : `o."dueAt" ASC NULLS LAST`}, o."id" ${page}`,
         f.args,
       )
       .then((rows: any[]) => rows.map((r) => ({ ...r, amountKobo: Number(r.amountKobo) })));

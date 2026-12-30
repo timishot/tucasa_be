@@ -67,7 +67,7 @@ export class AgentListService {
     );
     if (!g) throw new NotFoundException('No agent with this link');
     if (zones && g.zoneIds.length && !g.zoneIds.some((z: string) => zones.includes(z))) throw await this.staff.notYourZone(me, g.zoneIds[0], g.name);
-    const [landlords, homes, logs] = await Promise.all([
+    const [landlords, homes, history] = await Promise.all([
       this.ds.query(
         `SELECT s."id" AS "assignmentId", s."landlordId" AS "id", ${NAME} AS "name", s."createdAt" AS "since", s."status"::text AS "status", s."endedAt", ${LANDLORD_ZONES} AS "zones",
                 (SELECT COUNT(*)::int FROM "property" p WHERE p."landlordId" = s."landlordId" AND p."removedAt" IS NULL AND p."status"::text <> 'draft' AND (s."propertyIds" IS NULL OR p."id" = ANY(s."propertyIds"))) AS "homes",
@@ -77,14 +77,14 @@ export class AgentListService {
         [id],
       ),
       this.ds.query(`SELECT ${homeAs()} AS "home", p."price", p."period", ${NAME} AS "landlord" FROM ${HOMES.replace(/^"property" p JOIN/, `"property" p JOIN "landlord" l ON l."id" = p."landlordId" JOIN "user" u ON u."id" = l."userId" JOIN`).replace(`g."id"`, '$1')} ORDER BY p."createdAt" DESC`, [id]),
-      Promise.all([this.staff.history('agent', id), this.staff.history('user', g.userId)]),
+      this.staff.historyOf(me, g.userId),
     ]);
     const here = (ids: (string | null)[]) => !zones || !ids.some(Boolean) || ids.some((z) => z && zones.includes(z));
     return {
       ...this.tidy(g),
       landlordsList: landlords.filter((l: any) => here(l.zones)).map(({ zones: _zones, ...l }: any) => ({ ...l, earnedKobo: Number(l.earnedKobo) })),
       homesList: homes.filter((h: any) => here([h.home.zoneId])).map((h: any) => ({ ...h.home, price: Number(h.price), period: h.period, landlord: h.landlord })),
-      history: logs.flat().sort((a, b) => +new Date(b.at) - +new Date(a.at)).slice(0, 30),
+      history,
     };
   }
 

@@ -29,13 +29,13 @@ function make({ change = {}, zoneIds = ['yaba'], before = 0 }: any = {}) {
   const person = { id: 'u-bisi', firstName: 'Bisi', lastName: 'Ade' };
   const ds: any = { getRepository: (e: any) => (e === BankChange ? changes : { findOneBy: async () => (e === Landlord ? { id: 'l-1', userId: 'u-bisi' } : person) }) };
   const approvals: any = { handle: jest.fn(), raise: jest.fn(async () => ({})) };
-  const staff: any = { notYourZone: async () => new Error('not your zone') };
+  const staff: any = { notYourZone: async () => new Error('not your zone'), log: jest.fn() };
   const paystack: any = { verifyBankAccount: jest.fn() };
   const items: any = { find: async () => ({ name: 'Bisi', zoneIds }) };
-  const svc = new BankChangesService(ds, approvals, staff, paystack, {} as any, {} as any, new AccountCodesService(ds, {} as any, {} as any), items);
+  const svc = new BankChangesService(ds, approvals, staff, paystack, {} as any, {} as any, new AccountCodesService(ds, { sendAgentNotice: jest.fn() } as any, {} as any), items);
   jest.spyOn(svc, 'view').mockResolvedValue({} as any);
   const me: any = { userId: 'u-staff', role: 'support', zoneIds: ['yaba'], headOfOps: false };
-  return { svc, c, me, approvals, paystack };
+  return { svc, c, me, approvals, paystack, staff };
 }
 
 describe('Changing where someone is paid', () => {
@@ -59,6 +59,18 @@ describe('Changing where someone is paid', () => {
     expect(t.approvals.raise).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(t.approvals.raise.mock.calls[0])).toContain('after 2 wrong codes');
     expect(t.c.status).toBe('waiting');
+  });
+
+  it("asks under the landlord's own page, so it's in their History", async () => {
+    const t = make();
+    await t.svc.confirm(t.me, 'c-1', '123456');
+    expect(t.approvals.raise).toHaveBeenCalledWith(t.me, expect.objectContaining({ itemType: 'landlord', itemId: 'l-1' }));
+  });
+
+  it('writes down that another code was sent', async () => {
+    const t = make({ change: { codeSentAt: new Date(Date.now() - 120_000) } });
+    await t.svc.again(t.me, 'c-1');
+    expect(t.staff.log).toHaveBeenCalledWith(t.me, expect.objectContaining({ did: 'Sent Bisi Ade another code for their payout account', itemType: 'landlord', itemId: 'l-1' }));
   });
 
   it('goes back to the code when Finance could not be asked', async () => {

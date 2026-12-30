@@ -29,6 +29,7 @@ export class CustomFeesController {
   constructor(private readonly customFeesService: CustomFeesService) {}
 
   @Post()
+  @StaffCan('home_checks', { item: 'home_costs', param: 'rentalConditionId', did: ({ name, body }) => `Added ${body.name} to the extra fees of ${name}` })
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @OwnsProperty('rentalCondition', 'rentalConditionId', true)
   @ApiOperation({ summary: 'Create a custom fee for a rental condition' })
@@ -77,7 +78,7 @@ export class CustomFeesController {
   }
 
   @Put(':id')
-  @StaffCan('home_checks', { item: 'home_fee' })
+  @StaffCan('home_checks', { item: 'home_fee', did: ({ name, part, body }) => `Changed ${part}${body.name && body.name !== part ? `, now ${body.name},` : ''} in the extra fees of ${name}` })
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @OwnsProperty('customFee', 'id', true)
   @ApiOperation({ summary: 'Update a custom fee' })
@@ -92,7 +93,7 @@ export class CustomFeesController {
   }
 
   @Delete(':id')
-  @StaffCan('home_checks', { item: 'home_fee' })
+  @StaffCan('home_checks', { item: 'home_fee', did: ({ name, part }) => `Removed ${part} from the extra fees of ${name}` })
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @OwnsProperty('customFee', 'id', true)
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -104,6 +105,7 @@ export class CustomFeesController {
   }
 
   @Delete()
+  @StaffCan('home_checks', { item: 'home_costs', param: 'rentalConditionId', did: ({ name }) => `Removed all the extra fees of ${name}` })
   @Roles([ROLE.LANDLORD, ROLE.AGENT, ROLE.ADMIN])
   @OwnsProperty('rentalCondition', 'rentalConditionId', true)
   @HttpCode(HttpStatus.NO_CONTENT)

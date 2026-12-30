@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, MoreThan, MoreThanOrEqual, Not, Repository } from 'typeorm';
+import { ArrayContains, In, IsNull, MoreThan, MoreThanOrEqual, Not, Repository } from 'typeorm';
 import { Role, Users } from '@database/entities';
 import { OpenArea } from '@entities/area/open-area.entity';
 import { Zone } from '@entities/area/zone.entity';
@@ -10,6 +10,8 @@ import { StaffLog } from '@entities/staff/staff-log.entity';
 import { StaffMember } from '@entities/staff/staff-member.entity';
 import { personName } from '@/common/utils/format';
 import { todayInLagos } from '@/modules/booking/tenancy';
+import { ABOUT_THEM, PRIVATE, whoSql } from './log-people';
+import { isId } from './staff-items.service';
 import { pagesOf } from './staff-pages';
 import { covers, needsTwoStep, powersOf, roleName, zonesSeen, type StaffPower } from './staff-powers';
 import type { StaffItem } from './staff-can';
@@ -22,6 +24,8 @@ export interface LogEntry {
   item?: string | null;
   why?: string | null;
   zoneId?: string | null;
+  /** The accounts it's about. Only needed when the item can't tell us, such as a batch of payouts. */
+  about?: string[];
 }
 
 /** Who works at TuCasa, what they can do and which zones they cover. */
@@ -172,18 +176,44 @@ export class StaffService implements OnApplicationBootstrap {
     return this.withWho(rows.reverse());
   }
 
-  /** Log lines with who each person is now: "Finance · All cities". */
+  /** Everything done about one person or their money, newest first. */
+  async historyOf(me: StaffMember, userId: string, limit = 30) {
+    const about = ArrayContains([userId]);
+    const itemType = powersOf(me).some((p) => p === 'support' || p === 'suspend') ? undefined : Not(In(PRIVATE));
+    const seen = zonesSeen(me);
+    const where = seen
+      ? [{ about, itemType: In(ABOUT_THEM) }, { about, itemType, zoneId: IsNull() }, { about, itemType, zoneId: In(seen) }]
+      : { about, itemType };
+    return this.withWho(await this.logs.find({ where, order: { createdAt: 'DESC' }, take: limit }));
+  }
+
+  /** The accounts an entry is about. Not knowing must never keep it out of the log. */
+  private async whoFor(e: LogEntry): Promise<string[]> {
+    if (e.about) return [...new Set(e.about)];
+    const sql = whoSql(e.itemType);
+    if (!sql || !isId(e.itemId)) return [];
+    try {
+      const rows: { userId: string | null }[] = await this.logs.query(sql, [e.itemId]);
+      return rows.map((r) => r.userId).filter((id): id is string => !!id);
+    } catch (err) {
+      this.logger.error(`Not known who this is about: ${e.did} (${(err as Error).message})`);
+      return [];
+    }
+  }
+
+  /** Log lines with the role each person had, and what they cover while they still have it: "Finance · All cities". */
   async withWho(rows: StaffLog[]) {
     const [people, zones] = await Promise.all([this.everyone(), this.allZones()]);
     return rows.map((r) => {
       const m = people.find((p) => p.userId === r.staffId);
       const seen = m ? zonesSeen(m) : null;
+      const now = m && roleName(m);
       return {
         id: r.id,
         staffId: r.staffId,
         name: r.staffName,
-        role: m ? roleName(m) : r.staffId ? 'Left TuCasa' : 'Automatic',
-        covers: !m || m.role === 'super_admin' ? null : seen ? zones.filter((z) => seen.includes(z.id)).map((z) => z.name).join(' and ') : 'All cities',
+        role: r.staffRole ?? now ?? (r.staffId ? 'Left TuCasa' : 'Automatic'),
+        covers: !m || m.role === 'super_admin' || (r.staffRole && r.staffRole !== now) ? null : seen ? zones.filter((z) => seen.includes(z.id)).map((z) => z.name).join(' and ') : 'All cities',
         did: r.did,
         why: r.why,
         itemType: r.itemType,
@@ -195,12 +225,19 @@ export class StaffService implements OnApplicationBootstrap {
   }
 
   /** Never throws: what they did still happened. */
-  async log(by: Pick<StaffMember, 'userId' | 'user'> | null, e: LogEntry, oncePerHour = false): Promise<void> {
+  async log(by: StaffMember | null, e: LogEntry, oncePerHour = false): Promise<void> {
     try {
       const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
       if (oncePerHour && by && (await this.logs.existsBy({ staffId: by.userId, did: e.did, itemId: e.itemId ?? IsNull(), createdAt: MoreThan(hourAgo) }))) return;
       // Cut to what the columns hold: a long name must never keep something out of the log.
-      await this.logs.insert({ ...e, staffId: by?.userId ?? null, staffName: (by ? (personName(by.user) ?? 'Staff') : 'TuCasa').slice(0, 160), item: e.item?.slice(0, 200) ?? null });
+      await this.logs.insert({
+        ...e,
+        about: await this.whoFor(e),
+        staffId: by?.userId ?? null,
+        staffName: (by ? (personName(by.user) ?? 'Staff') : 'TuCasa').slice(0, 160),
+        staffRole: by ? roleName(by) : null,
+        item: e.item?.slice(0, 200) ?? null,
+      });
     } catch (err) {
       this.logger.error(`Not logged: ${e.did} (${(err as Error).message})`);
     }

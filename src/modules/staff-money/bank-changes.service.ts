@@ -70,7 +70,7 @@ export class BankChangesService {
 
   async view(me: StaffMember, userId: string) {
     const p = await this.payee(userId);
-    const [open, last, history] = await Promise.all([this.open(userId), this.approvals.latestFor(me, 'bank_account', userId), this.staff.history(p.kind, p.kind === 'landlord' ? p.entity.id : p.entity.id)]);
+    const [open, last, history] = await Promise.all([this.open(userId), this.approvals.latestFor(me, 'bank_account', p.entity.id), this.staff.historyOf(me, userId)]);
     return {
       name: p.name,
       kind: p.kind,
@@ -141,7 +141,9 @@ export class BankChangesService {
   async again(me: StaffMember, id: string) {
     const c = await this.mine(id);
     if (c.status !== 'code') throw new ConflictException('They already confirmed this');
-    await this.codes.again(c, (await this.payee(c.userId)).user);
+    const p = await this.payee(c.userId);
+    await this.codes.again(c, p.user);
+    await this.staff.log(me, { did: `Sent ${p.name} another code for their payout account`, itemType: p.kind, itemId: p.entity.id, item: p.name });
     return this.view(me, c.userId);
   }
 
@@ -163,7 +165,7 @@ export class BankChangesService {
       reason: c.why,
       data: { changeId: c.id },
       itemType: p.kind,
-      itemId: c.userId,
+      itemId: p.entity.id,
       item: p.name,
       detail: {
         groups: [

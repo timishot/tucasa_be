@@ -57,12 +57,12 @@ export class StaffInterceptor implements NestInterceptor {
 
     return next.handle().pipe(
       tap((result) => {
-        const did = rule.did?.({ name: item?.name ?? '', body: req.body ?? {}, result });
+        const did = rule.did?.({ name: item?.name ?? '', part: item?.part ?? '', body: req.body ?? {}, result });
         if (!did) return;
         const why = rule.why ? String(req.body?.[rule.why] ?? '').trim() : '';
         void this.staff.log(
           me,
-          { did, itemType: rule.item ?? 'setting', itemId: id, item: item?.name ?? null, why: why || null, zoneId: item?.zoneIds[0] ?? null },
+          { did, itemType: item?.homeId ? 'home' : (rule.item ?? 'setting'), itemId: item?.homeId ?? id, item: item?.name ?? null, why: why || null, zoneId: item?.zoneIds[0] ?? null },
           rule.oncePerHour,
         );
       }),

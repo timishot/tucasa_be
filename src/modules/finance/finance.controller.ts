@@ -70,7 +70,7 @@ export class FinanceController {
   }
 
   @Post('payouts/:id/paid')
-  @StaffCan('money', { item: 'payout', did: ({ name }) => `Recorded a payout for ${name} as sent by hand` })
+  @StaffCan('money', { item: 'allocation', did: ({ name }) => `Recorded the payout for booking ${name} as sent by hand` })
   @ApiOperation({ summary: "Record that a landlord's rent was sent" })
   recordPayout(
     @Param('id', ParseUUIDPipe) id: string,

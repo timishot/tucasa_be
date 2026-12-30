@@ -54,7 +54,7 @@ export class AgentDeskService {
     const zoneIds = await this.zonesIn(a.areas);
     const seen = zonesSeen(me);
     if (seen && zoneIds.length && !zoneIds.some((z) => seen.includes(z))) throw new ForbiddenException('This person wants to work outside your zones');
-    return { ...a, zoneIds, history: await this.staff.history('agent', id) };
+    return { ...a, zoneIds, history: await this.staff.historyOf(me, a.userId) };
   }
 
   private async waiting(me: StaffMember, id: string) {

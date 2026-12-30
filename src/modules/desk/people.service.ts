@@ -107,7 +107,7 @@ export class PeopleService {
       this.ds.query(`SELECT "status", "documentType", "reason", "sentAt", "checkedAt", "checkedBy" FROM "identity_checks" WHERE "userId" = $1`, [id]),
       this.ds.query(`SELECT "id", "text", "createdAt" FROM "warnings" WHERE "userId" = $1 ORDER BY "createdAt" DESC`, [id]),
       this.ds.query(`SELECT "createdAt" FROM "staff_log" WHERE "itemType" = 'user' AND "itemId" = $1 AND "did" LIKE 'Suspended %' ORDER BY "createdAt" DESC LIMIT 1`, [id]),
-      this.staff.history('user', id),
+      this.staff.historyOf(me, id),
       this.ds.query(`SELECT COUNT(*)::int AS n FROM "viewings" WHERE ("tenantId" = $1 OR "hostUserId" = $1) AND "status"::text IN ('requested', 'confirmed') AND "startsAt" > now()`, [id]),
       this.ds.query(`SELECT COUNT(*)::int AS n FROM "message_reports" WHERE "senderId" = $1`, [id]),
       this.help.toSuspend(me, { userId: id }),
@@ -277,7 +277,7 @@ export class PeopleService {
       ),
       this.ds.query(`SELECT "id", "createdAt" AS "since" FROM "visit_pauses" WHERE "hostUserId" = $1 AND "liftedAt" IS NULL LIMIT 1`, [l.userId]),
       this.reviews.ratings([id]),
-      this.historyOf([['landlord', id], ['user', l.userId]]),
+      this.staff.historyOf(me, l.userId),
       this.ds.query(`SELECT "phoneNumber" AS "phone", "banReason" AS "why" FROM "user" WHERE "id" = $1`, [l.userId]),
       this.ds.query(`SELECT "payoutBankName" AS "bankName", RIGHT("payoutAccountNumber", 4) AS "last4", "payoutAccountName" AS "accountName" FROM "landlord" WHERE "id" = $1`, [id]),
     ]);
@@ -292,11 +292,5 @@ export class PeopleService {
       payoutAccount: setUp[0]?.last4 ? setUp[0] : null,
       history,
     };
-  }
-
-  /** The log for one person under more than one heading. */
-  private async historyOf(of: [string, string][]) {
-    const rows = (await Promise.all(of.map(([type, id]) => this.staff.history(type, id)))).flat();
-    return rows.sort((a: any, b: any) => +new Date(b.at) - +new Date(a.at)).slice(0, 30);
   }
 }

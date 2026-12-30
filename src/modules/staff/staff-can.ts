@@ -35,6 +35,8 @@ export type StaffItem =
 export interface Did {
   /** "Ada Okafor", "2-bed flat in Yaba" */
   name: string;
+  /** The part of it that was changed, as it was before: "Parking fee" */
+  part: string;
   body: Record<string, any>;
   result: any;
 }

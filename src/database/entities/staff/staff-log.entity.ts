@@ -4,6 +4,7 @@ import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn } from 
 @Entity('staff_log')
 @Index('IDX_staff_log_item', ['itemType', 'itemId'])
 @Index('IDX_staff_log_staff', ['staffId', 'createdAt'])
+@Index('IDX_staff_log_about', { synchronize: false })
 export class StaffLog {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -15,6 +16,14 @@ export class StaffLog {
   /** Kept as it was, in case the account is closed. */
   @Column({ type: 'varchar', length: 160 })
   staffName: string;
+
+  /** "Finance", as it was that day. Empty on older entries, which show their role now. */
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  staffRole: string | null;
+
+  /** The accounts it's about. It shows in each one's History, whatever it was done to. */
+  @Column({ type: 'uuid', array: true, default: '{}' })
+  about: string[];
 
   /** "Moved a visit to Kunle Ojo" */
   @Column({ type: 'text' })

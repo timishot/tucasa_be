@@ -8,15 +8,16 @@ const ID = '0b5e8a52-3c1d-4b7e-9f00-1234567890ab';
 class Homes {
   @StaffCan('home_checks', { item: 'home' }) change() {}
   @StaffCan('home_checks', { item: 'area' }) area() {}
+  @StaffCan('home_checks', { item: 'home_fee', did: ({ name, part }) => `Removed ${part} from the extra fees of ${name}` }) fee() {}
 }
 
-function ask(id: unknown, { zoneIds = ['yaba'], found = true, route = 'change' as 'change' | 'area', headOfOps = false } = {}) {
+function ask(id: unknown, { zoneIds = ['yaba'], found = true, route = 'change' as 'change' | 'area' | 'fee', headOfOps = false } = {}) {
   const staff = {
     of: async () => ({ role: 'ops', active: true, zoneIds, cityLead: false, headOfOps, needsTwoStep: false }),
     notYourZone: async () => new Error('another zone'),
     log: jest.fn(),
   };
-  const ds = { query: async () => (found ? [{ name: 'A home', zones: ['lekki'] }] : []) };
+  const ds = { query: async () => (found ? [{ name: 'A home', zones: ['lekki'], ...(route === 'fee' && { homeId: 'home-1', part: 'Parking' }) }] : []) };
   const next = { handle: jest.fn(() => of('done')) };
   const context = {
     getType: () => 'http',
@@ -24,7 +25,7 @@ function ask(id: unknown, { zoneIds = ['yaba'], found = true, route = 'change' a
     getClass: () => Homes,
     switchToHttp: () => ({ getRequest: () => ({ method: 'PUT', user: { role: 'admin' }, params: id === undefined ? {} : { id }, body: {} }) }),
   };
-  return { next, result: new StaffInterceptor(new Reflector(), staff as never, new StaffItemsService(ds as never)).intercept(context as never, next as never) };
+  return { next, staff, result: new StaffInterceptor(new Reflector(), staff as never, new StaffItemsService(ds as never)).intercept(context as never, next as never) };
 }
 
 describe("staff and other zones' things", () => {
@@ -55,5 +56,11 @@ describe("staff and other zones' things", () => {
       await result;
       expect(next.handle).toHaveBeenCalled();
     }
+  });
+
+  it("writes a change to a home's fees in the home's own History", async () => {
+    const { staff, result } = ask(ID, { route: 'fee', headOfOps: true });
+    (await result).subscribe();
+    expect(staff.log).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ did: 'Removed Parking from the extra fees of A home', itemType: 'home', itemId: 'home-1' }), undefined);
   });
 });

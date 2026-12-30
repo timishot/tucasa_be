@@ -18,6 +18,9 @@ const GROUPS: Record<NonNullable<ActivityQueryDto['group']>, string[]> = {
   staff: ['staff', 'area', 'setting', 'export'],
 };
 
+/** What each choice in the role filter is called in the log. */
+const ROLES: Record<string, string[]> = { super_admin: ['Super admin'], ops: ['Ops', 'City lead', 'Head of ops'], city_lead: ['City lead'], head_of_ops: ['Head of ops'], finance: ['Finance'], support: ['Support'], read_only: ['Read-only'] };
+
 const cell = (v: unknown) => {
   const s = String(v ?? '');
   // A leading = + - @ would run as a formula in a spreadsheet.
@@ -71,7 +74,8 @@ export class ActivityService {
     if (q.zoneId) qb.andWhere('l.zoneId = :zoneId', { zoneId: q.zoneId });
     if (q.role) {
       const has = (await this.staff.everyone()).filter((m) => (q.role === 'city_lead' ? m.cityLead && !m.headOfOps : q.role === 'head_of_ops' ? m.headOfOps : m.role === q.role));
-      qb.andWhere('l.staffId IN (:...has)', { has: has.length ? has.map((m) => m.userId) : ['00000000-0000-0000-0000-000000000000'] });
+      // By the role they had then. Older entries don't say, so those go by their role now.
+      qb.andWhere('(l.staffRole IN (:...roles) OR (l.staffRole IS NULL AND l.staffId IN (:...has)))', { roles: ROLES[q.role], has: has.length ? has.map((m) => m.userId) : ['00000000-0000-0000-0000-000000000000'] });
     }
     // Days are Lagos days.
     if (q.from) qb.andWhere(`l.createdAt >= (CAST(:from AS date)::timestamp AT TIME ZONE 'Africa/Lagos')`, { from: q.from.slice(0, 10) });

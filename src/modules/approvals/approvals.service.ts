@@ -20,6 +20,8 @@ export interface NewApproval {
   itemId?: string | null;
   item?: string | null;
   zoneId?: string | null;
+  /** The accounts it's about, when the item can't tell us. */
+  about?: string[];
 }
 
 export interface ApprovalHandler {
@@ -54,11 +56,11 @@ export class ApprovalsService {
     const others = (await this.staff.everyone()).filter((m) => m.userId !== by?.userId && mayApprove(m, n.kind));
     if (!others.length) throw new ConflictException({ code: 'NO_APPROVER', message: `Nobody else can approve this yet. Add ${APPROVER_NAME[APPROVALS[n.kind].by]} first, in Settings, Staff.` });
     if (n.itemId && (await this.waitingFor(n.kind, n.itemId))) throw new ConflictException({ code: 'ALREADY_WAITING', message: 'This is already waiting for approval.' });
-    const { item, ...rest } = n;
+    const { item, about, ...rest } = n;
     const saved = await this.repo().save(
-      this.repo().create({ ...rest, data: { ...n.data, item: item ?? null }, amountKobo: n.amountKobo != null ? String(n.amountKobo) : null, raisedById: by?.userId ?? null }),
+      this.repo().create({ ...rest, data: { ...n.data, item: item ?? null, about }, amountKobo: n.amountKobo != null ? String(n.amountKobo) : null, raisedById: by?.userId ?? null }),
     );
-    await this.staff.log(by, { did: `Asked for approval: ${n.title}`, itemType: n.itemType, itemId: n.itemId ?? saved.id, item: item ?? n.title, why: n.reason, zoneId: n.zoneId });
+    await this.staff.log(by, { did: `Asked for approval: ${n.title}`, itemType: n.itemType, itemId: n.itemId ?? saved.id, item: item ?? n.title, why: n.reason, zoneId: n.zoneId, about });
     void this.email(others, `Waiting on you: ${n.title}`, [`${by ? personName(by.user) : 'TuCasa'} asked for this and it needs a second person.`, ...(n.reason ? [`Reason: ${n.reason}`] : [])], saved.id, n.kind === 'refund' ? 'staff_refund' : n.kind === 'payouts' ? 'staff_payouts' : undefined);
     return saved;
   }
@@ -124,7 +126,7 @@ export class ApprovalsService {
         throw err;
       }
     } else await handler?.drop?.(a, 'sent_back');
-    await this.staff.log(me, { did: `${yes ? 'Approved' : 'Sent back'}: ${a.title}`, itemType: a.itemType as LogEntry['itemType'], itemId: a.itemId ?? a.id, item: a.data.item ?? a.title, why: note, zoneId: a.zoneId });
+    await this.staff.log(me, { did: `${yes ? 'Approved' : 'Sent back'}: ${a.title}`, itemType: a.itemType as LogEntry['itemType'], itemId: a.itemId ?? a.id, item: a.data.item ?? a.title, why: note, zoneId: a.zoneId, about: a.data.about });
     const asker = await this.staff.person(a.raisedById);
     if (asker) void this.email([asker], `${yes ? 'Approved' : 'Sent back'}: ${a.title}`, [`${personName(me.user)} ${yes ? 'approved' : 'sent back'} what you asked for.`, ...(note ? [`They said: ${note}`] : [])], a.id);
     return this.one(me, id);
@@ -137,7 +139,7 @@ export class ApprovalsService {
     const { affected } = await this.repo().update({ id, status: 'waiting' }, { status: 'taken_back', decidedAt: new Date() });
     if (!affected) throw new ConflictException({ code: 'ALREADY_DECIDED', message: 'Someone has already decided this.' });
     await this.handlers.get(a.kind)?.drop?.(a, 'taken_back');
-    await this.staff.log(me, { did: `Took back: ${a.title}`, itemType: a.itemType as LogEntry['itemType'], itemId: a.itemId ?? a.id, item: a.data.item ?? a.title, zoneId: a.zoneId });
+    await this.staff.log(me, { did: `Took back: ${a.title}`, itemType: a.itemType as LogEntry['itemType'], itemId: a.itemId ?? a.id, item: a.data.item ?? a.title, zoneId: a.zoneId, about: a.data.about });
     return this.one(me, id);
   }
 

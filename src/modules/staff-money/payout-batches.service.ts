@@ -19,6 +19,7 @@ interface Line {
   kind: 'landlord' | 'agent' | 'inspection';
   kobo: number;
   to: string;
+  userId: string | null;
   home: { id: string; address: string | null; street: string | null; lga: string | null; state: string | null; status: string } | null;
 }
 
@@ -43,7 +44,7 @@ export class PayoutBatchesService {
 
   private async lines(due: DuePayouts): Promise<Line[]> {
     const HOME = `p."id" AS "pid", p."address", p."street", p."lga", p."state", p."status"::text AS "pstatus"`;
-    const NAME = `u."firstName", u."lastName", u."name"`;
+    const NAME = `u."id" AS "userId", u."firstName", u."lastName", u."name"`;
     const [shares, viewings] = await Promise.all([
       this.ds.query(
         `SELECT a."id", a."amountKobo" AS "kobo", a."agentId", ${NAME}, ${HOME} FROM "payment_allocations" a
@@ -62,6 +63,7 @@ export class PayoutBatchesService {
       kind: kind(r),
       kobo: Number(r.kobo),
       to: personName(r) ?? 'Someone',
+      userId: r.userId,
       home: r.pid ? { id: r.pid, address: r.address, street: r.street, lga: r.lga, state: r.state, status: r.pstatus } : null,
     });
     return [...shares.map(line((r) => (r.agentId ? 'agent' : 'landlord'))), ...viewings.map(line(() => 'inspection'))];
@@ -85,6 +87,8 @@ export class PayoutBatchesService {
       inspections: add(lines.filter((l) => l.kind === 'inspection')),
       biggest: biggest ? { kobo: biggest.kobo, to: biggest.to } : null,
       cities: [...cities].map(([name, kobo]) => ({ name, kobo })).sort((a, b) => b.kobo - a.kobo),
+      /** Whoever is paid, so it's in each one's History. */
+      people: [...new Set(lines.map((l) => l.userId).filter((id): id is string => !!id))],
       homes: [...new Set(lines.map((l) => l.home?.id).filter((id): id is string => !!id))],
     };
   }
@@ -97,7 +101,7 @@ export class PayoutBatchesService {
       this.payouts.settings(),
       this.approvals.latestFor(me, 'payouts', BATCH),
     ]);
-    const { due, homes: _homes, ...batch } = s;
+    const { due, homes: _homes, people: _people, ...batch } = s;
     return {
       ...batch,
       failed: due.failed,
@@ -121,7 +125,7 @@ export class PayoutBatchesService {
     const ids = { shareIds: s.due.shares.map((a) => a.id), viewingIds: s.due.viewings.map((v) => v.id) };
     if (s.total.kobo + (await this.payouts.sentAloneToday()) <= PAYOUT_BATCH_LIMIT_KOBO) {
       const result = await this.payouts.runNow(me?.userId ?? null, me ? { ...ids, approvedBy: me.userId } : undefined);
-      await this.staff.log(me, { did: `Sent ${result.sent} ${result.sent === 1 ? 'payout' : 'payouts'}${result.failed ? `, ${result.failed} failed` : ''}`, itemType: 'money', itemId: BATCH, item: `Payouts, ${longDay(todayInLagos())}`, why: opts.note });
+      await this.staff.log(me, { did: `Sent ${result.sent} ${result.sent === 1 ? 'payout' : 'payouts'}${result.failed ? `, ${result.failed} failed` : ''}`, itemType: 'money', itemId: BATCH, item: `Payouts, ${longDay(todayInLagos())}`, why: opts.note, about: s.people });
       return { status: 'sent' as const, ...result };
     }
     if (!me && (await this.approvals.waitingFor('payouts', BATCH))) return { status: 'waiting' as const };
@@ -137,6 +141,7 @@ export class PayoutBatchesService {
       itemType: 'money',
       itemId: BATCH,
       item: `Payouts, ${day}`,
+      about: s.people,
       detail: {
         groups: [
           {
