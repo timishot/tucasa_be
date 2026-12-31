@@ -5,6 +5,7 @@ import { Users } from '@database/entities';
 import { Booking, BookingStatus, type RequestDocument } from '@entities/booking/booking.entity';
 import { DOCUMENT_NAMES, type AskAgainDto, type AskForDocumentDto, type SentDocumentDto, type SentFileDto } from '@/common/dto/booking.dto';
 import { personName } from '@/common/utils/format';
+import { AgentNoticesService } from '@/modules/agents/agent-notices.service';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { DocumentsService } from '@/modules/minio/documents.service';
 import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
@@ -20,6 +21,7 @@ export class RequestDocumentsService {
     private readonly agents: AgentsService,
     private readonly news: TenantNewsService,
     private readonly files: DocumentsService,
+    private readonly agentNotices: AgentNoticesService,
   ) {}
 
   /** A document sent with a new request, with what the file really is. */
@@ -74,7 +76,7 @@ export class RequestDocumentsService {
   async sendAgain(bookingId: string, documentId: string, tenantId: string, dto: SentFileDto): Promise<void> {
     const file = await this.fileAt(tenantId, dto, 'document');
     const first = await this.sendAsked(bookingId, documentId, tenantId, dto.url, file);
-    if (first) return void this.agents.notifyDocumentSent(bookingId, first, false);
+    if (first) return void this.agentNotices.notifyDocumentSent(bookingId, first, false);
     const doc = await this.change(
       bookingId,
       documentId,
@@ -84,7 +86,7 @@ export class RequestDocumentsService {
       },
       tenantId,
     );
-    void this.agents.notifyDocumentSent(bookingId, doc.name);
+    void this.agentNotices.notifyDocumentSent(bookingId, doc.name);
   }
 
   /** Moves something they were asked for to what they've sent. Null when it isn't one of those. */

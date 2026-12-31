@@ -1,3 +1,4 @@
+import { AgentNoticesService } from './agent-notices.service';
 import { AgentsService } from './agents.service';
 
 // Tunde's agent had two inspections to show at Tunde's flat, one not paid for yet, and one at a home they still look after.
@@ -11,7 +12,7 @@ function make(next: any = null) {
   };
   const mail: any = { sendAgentNotice: jest.fn(async () => undefined) };
   const no = {} as any;
-  const svc = new AgentsService({ findOne: async () => ({ id: 'a-1', userId: 'u-agent' }) } as any, no, no, no, no, no, no, no, { getRepository: () => repo } as any, mail, no);
+  const svc = new AgentsService({ findOne: async () => ({ id: 'a-1', userId: 'u-agent' }) } as any, no, no, no, no, no, { getRepository: () => repo } as any, new AgentNoticesService(no, no, no, no, no, no, mail), no);
   jest.spyOn(svc, 'agentLookingAfter').mockImplementation(async (id) => (id === 'p-2' ? { userId: 'u-agent' } : next) as any);
   return { rows, mail, move: () => (svc as any).moveVisits({ agentId: 'a-1', landlordId: 'l-1' }) };
 }

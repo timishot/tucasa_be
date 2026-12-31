@@ -33,6 +33,8 @@ import {
   UpdateAgentDto,
 } from '@/common/dto/agent.dto';
 import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
+import { AgentCommissionsService } from './agent-commissions.service';
+import { AgentJoiningService } from './agent-joining.service';
 import { AgentsService } from './agents.service';
 import { StaffCan } from '@/modules/staff/staff-can';
 
@@ -42,6 +44,8 @@ export class AgentsController {
   constructor(
     private readonly agents: AgentsService,
     private readonly identity: IdentityCheckService,
+    private readonly commissions: AgentCommissionsService,
+    private readonly joining: AgentJoiningService,
   ) {}
 
   @Get()
@@ -55,7 +59,7 @@ export class AgentsController {
   @Roles([ROLE.TENANT, ROLE.AGENT])
   @ApiOperation({ summary: 'Become an agent during onboarding (TuCasa or personal)' })
   apply(@Body() dto: ApplyAgentDto, @CurrentUser() user: Users) {
-    return this.agents.apply(user, dto);
+    return this.joining.apply(user, dto);
   }
 
   @Get('me/properties')
@@ -92,7 +96,7 @@ export class AgentsController {
   @Roles([ROLE.AGENT])
   @ApiOperation({ summary: "The signed-in agent's commission: owed, paid, payout details" })
   myEarnings(@CurrentUser() user: Users) {
-    return this.agents.myEarnings(user.id);
+    return this.commissions.myEarnings(user.id);
   }
 
   @Get('me')
@@ -121,13 +125,13 @@ export class AgentsController {
 @ApiTags('Agents')
 @Controller('agent-commissions')
 export class AgentCommissionsController {
-  constructor(private readonly agents: AgentsService) {}
+  constructor(private readonly commissions: AgentCommissionsService) {}
 
   @Get()
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Agent commissions tenants have paid for (Admin only)' })
   list(@Query() query: CommissionListQueryDto) {
-    return this.agents.listCommissions(query.status);
+    return this.commissions.listCommissions(query.status);
   }
 
   @Post(':id/paid')
@@ -139,14 +143,17 @@ export class AgentCommissionsController {
     @Body() dto: MarkCommissionPaidDto,
     @CurrentUser() user: Users,
   ) {
-    return this.agents.markCommissionPaid(id, user.id, dto);
+    return this.commissions.markCommissionPaid(id, user.id, dto);
   }
 }
 
 @ApiTags('Agents')
 @Controller('agent-assignments')
 export class AgentAssignmentsController {
-  constructor(private readonly agents: AgentsService) {}
+  constructor(
+    private readonly agents: AgentsService,
+    private readonly joining: AgentJoiningService,
+  ) {}
 
   @Get()
   @Roles([ROLE.ADMIN])
@@ -174,21 +181,21 @@ export class AgentAssignmentsController {
   @Roles([ROLE.TENANT, ROLE.AGENT])
   @ApiOperation({ summary: "Invitations waiting for the signed-in person's answer" })
   invites(@CurrentUser() user: Users) {
-    return this.agents.listMyInvites(user);
+    return this.joining.listMyInvites(user);
   }
 
   @Get('invites/:id/preview')
   @AllowAnonymous()
   @ApiOperation({ summary: 'Who sent an invitation, before sign-in' })
   preview(@Param('id', ParseUUIDPipe) id: string) {
-    return this.agents.previewInvite(id);
+    return this.joining.previewInvite(id);
   }
 
   @Post('invite')
   @Roles([ROLE.LANDLORD])
   @ApiOperation({ summary: 'Invite your own agent by email (Landlord)' })
   invite(@Body() dto: InviteAgentDto, @CurrentUser() user: Users) {
-    return this.agents.inviteAgent(user.id, dto);
+    return this.joining.inviteAgent(user.id, dto);
   }
 
   @Patch(':id')
@@ -206,14 +213,14 @@ export class AgentAssignmentsController {
   @Roles([ROLE.TENANT, ROLE.AGENT])
   @ApiOperation({ summary: 'Accept an agent invitation' })
   accept(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
-    return this.agents.acceptInvite(id, user);
+    return this.joining.acceptInvite(id, user);
   }
 
   @Post(':id/decline')
   @Roles([ROLE.TENANT, ROLE.AGENT])
   @ApiOperation({ summary: 'Decline an agent invitation' })
   decline(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
-    return this.agents.declineInvite(id, user);
+    return this.joining.declineInvite(id, user);
   }
 
   @Post(':id/end')

@@ -39,7 +39,7 @@ import {
 import { MailService } from '@/modules/mail/mail.service';
 import { isKeptCaution, isLandlordShare, isPayable } from '@/modules/payments/landlord-share';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
-import { transferView } from '@/modules/agents/agents.service';
+import { transferView } from '@/modules/agents/agent-commissions.service';
 import { getAllowedOrigins } from '@/config/origins.config';
 import { Role } from '@/common/enums/role.enum';
 

@@ -7,6 +7,7 @@ import { AgentCode } from '@entities/agent/agent-code.entity';
 import { AgentProfile, AgentStatus } from '@entities/agent/agent-profile.entity';
 import type { StaffMember } from '@entities/staff/staff-member.entity';
 import { siteUrl } from '@/common/utils/site';
+import { AgentJoiningService } from '@/modules/agents/agent-joining.service';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { MailService } from '@/modules/mail/mail.service';
 import { DocumentsService } from '@/modules/minio/documents.service';
@@ -32,6 +33,7 @@ export class AgentDeskService {
     private readonly agents: AgentsService,
     private readonly mail: MailService,
     private readonly documents: DocumentsService,
+    private readonly joining: AgentJoiningService,
   ) {}
 
   // ─── Applications ────────────────────────────────────────
@@ -102,14 +104,14 @@ export class AgentDeskService {
     const a = await this.waiting(me, id);
     if (!a.metAt) throw new ConflictException('Someone from Ops has to meet them first');
     if (a.identity !== 'checked') throw new ConflictException('Their ID has to be checked first');
-    await this.agents.approveApplication(id, me.userId);
+    await this.joining.approveApplication(id, me.userId);
     await this.write(me, a, `Approved ${a.name}'s agent application`);
     return this.application(me, id);
   }
 
   async reject(me: StaffMember, id: string, why: string) {
     const a = await this.waiting(me, id);
-    await this.agents.rejectApplication(id, me.userId, why.trim());
+    await this.joining.rejectApplication(id, me.userId, why.trim());
     await this.write(me, a, `Turned down ${a.name}'s agent application`, why.trim());
     return this.application(me, id);
   }
