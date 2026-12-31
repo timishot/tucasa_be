@@ -1,6 +1,8 @@
 import { NestFactory } from '@nestjs/core';
 import { corsOrigin } from '@/config/origins.config';
 import { originCheck } from '@/common/middleware/origin-check';
+import { requestLimit } from '@/common/middleware/request-limit';
+import { securityHeaders } from '@/common/middleware/security-headers';
 import { ValidationPipe } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
@@ -16,6 +18,9 @@ async function bootstrap() {
     bodyParser: true,
   });
 
+  app.disable('x-powered-by');
+  app.use(securityHeaders);
+
   // Cookies are SameSite=None, so only listed origins may make credentialed
   // requests — in development too (see config/origins.config.ts).
   app.enableCors({
@@ -25,9 +30,10 @@ async function bootstrap() {
     exposedHeaders: ['X-Retry-After'],
   });
 
-  app.use(originCheck);
   // Only our own proxy may say who a request is from, so nobody gets round a limit by making up an address.
   app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
+  app.use(requestLimit());
+  app.use(originCheck);
 
   // Global validation pipe
   app.useGlobalPipes(
@@ -71,7 +77,7 @@ async function bootstrap() {
   const serverUrl = await app.getUrl();
   console.log('\n=== Tu Casa API Server Information ===');
   console.log(`🌍 Server URL: ${serverUrl}`);
-  console.log(`📖 API Documentation: ${serverUrl}/api/reference`);
+  if (process.env.NODE_ENV !== 'production') console.log(`📖 API Documentation: ${serverUrl}/api/reference`);
   console.log(`🔒 Environment: ${process.env.NODE_ENV || 'development'}`);
   console.log('=========================================\n');
 }

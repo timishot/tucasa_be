@@ -92,6 +92,13 @@ export class CustomFeesService {
     return customFees;
   }
 
+  /** One fee of these rental conditions: a link that mixes two homes finds nothing. */
+  async findIn(rentalConditionId: string, id: string) {
+    const fee = await this.findById(id);
+    if (fee.rentalConditionId !== rentalConditionId) throw new NotFoundException(`Custom fee with ID ${id} not found`);
+    return fee;
+  }
+
   /**
    * Find a custom fee by ID
    */

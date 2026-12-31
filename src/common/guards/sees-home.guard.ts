@@ -14,16 +14,18 @@ export class SeesHomeGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const { user, params } = context.switchToHttp().getRequest();
     if (user?.role === Role.ADMIN) return true;
-    const [home] = isUUID(params.propertyId)
+    // Extra fees are reached through the home's rental conditions.
+    const [id, column] = params.rentalConditionId ? [params.rentalConditionId, `(SELECT c."propertyId" FROM "rental_conditions" c WHERE c."id" = $1)`] : [params.propertyId, '$1'];
+    const [home] = isUUID(id)
       ? await this.ds.query(
           `SELECT 1 FROM "property" p JOIN "landlord" l ON l."id" = p."landlordId" JOIN "user" u ON u."id" = l."userId"
-            WHERE p."id" = $1 AND (
+            WHERE p."id" = ${column} AND (
               p."status" = 'rented' OR (p."status" = 'published' AND u."banned" IS NOT TRUE) OR l."userId" = $2
               OR EXISTS (SELECT 1 FROM "agent_assignment" a JOIN "agent_profile" g ON g."id" = a."agentId"
                           WHERE g."userId" = $2 AND g."status" = 'active' AND a."status" = 'active' AND a."landlordId" = p."landlordId"
                             AND p."removedAt" IS NULL AND (p."status" <> 'draft' OR p."listedById" = $2)
                             AND (COALESCE(cardinality(a."propertyIds"), 0) = 0 OR p."id" = ANY(a."propertyIds"))))`,
-          [params.propertyId, user?.id ?? null],
+          [id, user?.id ?? null],
         )
       : [];
     if (!home) throw new NotFoundException('Property not found');
