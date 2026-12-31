@@ -24,7 +24,8 @@ export class MailService {
       pool: true, // enable pooling for reliability under load
       maxConnections: 5,
       maxMessages: 100,
-      logger: true,
+      // Its own log names everyone we email.
+      logger: false,
       // Never send a code or our own password over a connection that isn't encrypted.
       requireTLS: !secure,
     });
@@ -54,10 +55,12 @@ export class MailService {
       try {
         const info = await this.transporter.sendMail(mailOptions);
         this.logger.log(
-          `Email sent: messageId=${info.messageId} accepted=${JSON.stringify(info.accepted)} rejected=${JSON.stringify(info.rejected)}`,
+          `Email sent: messageId=${info.messageId} accepted=${info.accepted?.length ?? 0} rejected=${info.rejected?.length ?? 0}`,
         );
         return info;
       } catch (err) {
+        // Whoever asked for the email logs this too, and mail servers often repeat the address in it.
+        if (err instanceof Error) err.message = withoutEmails(err.message);
         this.logger.warn(
           `sendMail attempt ${attempt} failed: ${err?.message ?? err}`,
         );
@@ -195,14 +198,13 @@ export class MailService {
     `;
 
     try {
-      this.logger.log(`Preparing to send password reset email to: ${to}`);
       await this.sendWithRetry({
         to,
         from,
         subject: 'Reset your TuCasa password',
         html,
       });
-      this.logger.log(`Password reset email sent to: ${to}`);
+      this.logger.log('Password reset email sent');
     } catch (error) {
       this.logger.error(
         'Error sending password reset email',
@@ -252,6 +254,8 @@ export class MailService {
     });
   }
 }
+
+const withoutEmails = (text: string) => text.replace(/[^\s<>"'(),:;]+@[^\s<>"'(),:;]+/g, '(email)');
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (c) =>

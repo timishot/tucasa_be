@@ -44,7 +44,7 @@ export class ViewingHostsService {
     try {
       await this.mail.sendAgentNotice(to, subject, lines);
     } catch (err) {
-      this.logger.warn(`Email "${subject}" to ${to} failed: ${err.message}`);
+      this.logger.warn(`Email "${subject}" failed: ${err.message}`);
     }
   }
 }

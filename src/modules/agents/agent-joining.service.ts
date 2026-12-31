@@ -87,7 +87,7 @@ export class AgentJoiningService {
         `${siteUrl()}/agent-invite?invite=${a.id}`,
       )
       .catch((err) =>
-        this.logger.warn(`Agent invite email to ${to} failed: ${err?.message ?? err}`),
+        this.logger.warn(`Agent invite email failed: ${err?.message ?? err}`),
       );
   }
 
