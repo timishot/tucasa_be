@@ -1,5 +1,6 @@
 import { lastValueFrom, of } from 'rxjs';
 import { INTERCEPTORS_METADATA, GUARDS_METADATA } from '@nestjs/common/constants';
+import { CustomFeesController } from '@/modules/properties/custom-fees/custom-fees.controller';
 import { SeesHomeGuard } from '@/common/guards/sees-home.guard';
 import { AmenitiesController } from '@/modules/properties/amenities/amenities.controller';
 import { AreaController } from '@/modules/properties/area/area.controller';
@@ -23,6 +24,10 @@ it("takes the landlord's account off a whole home", async () => {
 
 it('sends a part of a home without the home', async () => {
   expect(await through(new HomePartAnswers(), { id: 'm', imageUrls: [], property: { flat: 'Flat 9' } })).toEqual({ id: 'm', imageUrls: [] });
+});
+
+it('shows extra fees only to people who may see the home', () => {
+  for (const read of ['findAll', 'findById'] as const) expect(Reflect.getMetadata(GUARDS_METADATA, CustomFeesController.prototype[read])).toContain(SeesHomeGuard);
 });
 
 it('is on every route that answers with a home, and its parts follow who may see it', () => {

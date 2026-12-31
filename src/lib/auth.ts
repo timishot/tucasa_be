@@ -484,7 +484,8 @@ export const createAuthConfig = (
       },
     },
     plugins: [
-      openAPI(),
+      // The guide to every log-in address, for development only.
+      ...(process.env.NODE_ENV === 'production' ? [] : [openAPI()]),
       admin({
         ac,
         roles,

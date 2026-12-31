@@ -10,12 +10,14 @@ import {
   Delete,
   HttpCode,
   HttpStatus,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags, ApiResponse } from '@nestjs/swagger';
 import { CustomFeesService } from './custom-fees.service';
 import { Roles } from '@thallesp/nestjs-better-auth';
 import { Role as ROLE } from '@/common/enums/role.enum';
 import { OwnsProperty } from '@/common/guards/property-owner.guard';
+import { SeesHomeGuard } from '@/common/guards/sees-home.guard';
 import {
   CreateCustomFeeDto,
   UpdateCustomFeeDto,
@@ -51,6 +53,7 @@ export class CustomFeesController {
   }
 
   @Get()
+  @UseGuards(SeesHomeGuard)
   @ApiOperation({ summary: 'Get all custom fees for a rental condition' })
   @ApiResponse({
     status: 200,
@@ -66,6 +69,7 @@ export class CustomFeesController {
   }
 
   @Get(':id')
+  @UseGuards(SeesHomeGuard)
   @ApiOperation({ summary: 'Get a custom fee by ID' })
   @ApiResponse({
     status: 200,
@@ -73,8 +77,8 @@ export class CustomFeesController {
     type: CustomFeeResponseDto,
   })
   @ApiResponse({ status: 404, description: 'Custom fee not found' })
-  async findById(@Param('id') id: string) {
-    return this.customFeesService.findById(id);
+  async findById(@Param('rentalConditionId') rentalConditionId: string, @Param('id') id: string) {
+    return this.customFeesService.findIn(rentalConditionId, id);
   }
 
   @Put(':id')
