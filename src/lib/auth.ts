@@ -4,7 +4,7 @@ import { TwilioService } from '@/modules/twilio/twilio.service';
 import { betterAuth } from 'better-auth';
 import { dbPassword } from '@/config/db-password';
 import { LONGEST_NAME, nameOk, NAME_WORDS } from '@/common/utils/person-name';
-import { APIError, createAuthMiddleware, getIp, getSessionFromCtx, isAPIError } from 'better-auth/api';
+import { APIError, createAuthMiddleware, getIP, getSessionFromCtx, isAPIError } from 'better-auth/api';
 import {
   admin,
   emailOTP,
@@ -127,7 +127,7 @@ export const createAuthConfig = (
   const loginTries = new LoginTries(pool, secret);
   const addressOf = (ctx: any): string | null => {
     const from = ctx.request ?? ctx.headers;
-    return from ? getIp(from, ctx.context.options) : null;
+    return from ? getIP(from, ctx.context.options) : null;
   };
   /** Whose password is being tried, from where and on which device they know, or null if this isn't a log-in. */
   const loginFrom = (ctx: any): [string, string | null, string | null] | null => {
@@ -227,7 +227,7 @@ export const createAuthConfig = (
    */
   const keepOnlyTheirs = async (userId: string, theirs: OwnDetails | null) => {
     const { internalAdapter, adapter } = await authContext;
-    await internalAdapter.deleteSessions(userId);
+    await internalAdapter.deleteUserSessions(userId);
     if (!theirs) {
       await adapter.deleteMany({
         model: 'account',
@@ -349,8 +349,14 @@ export const createAuthConfig = (
         // },
       },
     },
+    account: {
+      // Google may join an account whose email was never proven: "create" below first drops everything unproven on it.
+      accountLinking: { requireLocalEmailVerified: false },
+    },
     session: {
       modelName: 'session',
+      // The list of devices has to open however long ago someone logged in.
+      freshAge: 0,
       // additionalFields: {
       //   pinVerified: {
       //     type: 'boolean',
@@ -510,6 +516,8 @@ export const createAuthConfig = (
       }),
       askStaffAfterGoogle(twoFactor({
         issuer: 'TuCasa',
+        // guessTries limits wrong codes. This would also make the owner wait for tries made elsewhere.
+        accountLockout: { enabled: false },
         otpOptions: {
           period: CODE_MINUTES,
           allowedAttempts: 5,

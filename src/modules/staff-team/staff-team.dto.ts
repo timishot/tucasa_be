@@ -26,6 +26,11 @@ export class TurnOffDto {
   @IsOptional() @IsString() @MaxLength(500) why?: string;
 }
 
+export class TurnOnDto {
+  /** Needed for Super admin, Finance and Head of ops: another Super admin reads it before they approve. */
+  @IsOptional() @IsString() @MaxLength(500) why?: string;
+}
+
 export class JoinStaffDto {
   @IsString() @Length(20, 100) token: string;
   @IsString() @Length(8, 128) password: string;

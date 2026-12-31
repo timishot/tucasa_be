@@ -13,7 +13,7 @@ function setUp(them: object, more: object[] = []) {
   const approvals = { raise, handle: (kind: string, h: never) => (handlers[kind] = h) };
   const team = new StaffTeamService({ getRepository: () => ({ update }), transaction } as never, staff as never, approvals as never, {} as never, {} as never);
   team.onModuleInit();
-  return { update, raise, person, approve: (data: object) => handlers.access.approve({ data }), off: (why?: string) => team.turnOff(me as never, 'them', why), edit: (to: object, why?: string) => team.edit(me as never, 'them', { ...seat(to), why } as never) };
+  return { update, raise, person, approve: (data: object) => handlers.access.approve({ data }), off: (why?: string) => team.turnOff(me as never, 'them', why), on: (why?: string) => team.turnOn(me as never, 'them', why), edit: (to: object, why?: string) => team.edit(me as never, 'them', { ...seat(to), why } as never) };
 }
 
 describe('changing what a staff member can do', () => {
@@ -74,6 +74,43 @@ describe('taking away Super admin', () => {
   it('still turns off everyone else straight away', async () => {
     const { off, raise } = setUp({});
     await expect(off()).resolves.toEqual({ state: 'off' });
+    expect(raise).not.toHaveBeenCalled();
+  });
+});
+
+describe('turning access back on', () => {
+  const gone = (role: object) => setUp({ zoneIds: [], active: false, ...role });
+  const other = { userId: 'other', active: true, role: 'super_admin', zoneIds: [] };
+
+  it.each([['Finance', { role: 'finance' }], ['Head of ops', { headOfOps: true }]])('waits for a second Super admin for %s', async (_name, role) => {
+    const { on, raise, update } = gone(role);
+    await expect(on()).rejects.toMatchObject({ status: 400 });
+    await expect(on('Back from leave')).resolves.toEqual({ state: 'approval' });
+    expect(raise.mock.calls[0][1]).toMatchObject({ kind: 'access', reason: 'Back from leave', data: { userId: 'them', on: true } });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('waits for a Super admin too, once there is a second one to ask', async () => {
+    const { on, update } = setUp({ role: 'super_admin', zoneIds: [], active: false }, [other]);
+    await expect(on('Back from leave')).resolves.toEqual({ state: 'approval' });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('turns them on once approved, with two-step log-in', async () => {
+    const { approve, update } = gone({ role: 'finance' });
+    await approve({ userId: 'them', on: true });
+    expect(update.mock.calls.map((c) => c[2])).toEqual([{ active: true, needsTwoStep: true }, { banned: false, banReason: null }]);
+  });
+
+  it("does nothing once approved if they're already on", async () => {
+    const { approve, update } = setUp({ role: 'finance' });
+    await expect(approve({ userId: 'them', on: true })).rejects.toMatchObject({ status: 409 });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('still turns on everyone else straight away', async () => {
+    const { on, raise } = setUp({ active: false });
+    await expect(on()).resolves.toEqual({ state: 'on' });
     expect(raise).not.toHaveBeenCalled();
   });
 });

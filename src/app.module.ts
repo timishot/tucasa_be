@@ -84,7 +84,8 @@ import { ScheduleModule } from '@nestjs/schedule';
         const authConfig = createAuthConfig(mailService, twilioService);
         return { auth: authConfig };
       },
-      inject: [MailService, TwilioService, ConfigService],
+      // DataSource only makes this wait for the migrations: better-auth checks the tables once, as it starts, and refuses every log-in if a column is missing.
+      inject: [MailService, TwilioService, DataSource],
     }),
     UsersModule,
     SupportModule,

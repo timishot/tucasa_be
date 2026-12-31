@@ -39,7 +39,8 @@ export class StaffTeamService implements OnModuleInit {
     this.approvals.handle('access', {
       approve: async (a) => {
         if (a.data.inviteId) return this.send(a.data.inviteId);
-        const { userId, seat, off } = a.data;
+        const { userId, seat, off, on } = a.data;
+        if (on) return this.switchOn(userId);
         // Others may have gone since this was asked for.
         const now = await this.staff.person(userId);
         if (now?.active && now.role === 'super_admin' && seat?.role !== 'super_admin') await this.keepOneSuper(userId);
@@ -61,7 +62,9 @@ export class StaffTeamService implements OnModuleInit {
     const people = everyone.filter((m) => m.active);
     return {
       people: people.map((m) => this.row(me, m, zones)),
-      turnedOff: everyone.filter((m) => !m.active).map((m) => this.row(me, m, zones)),
+      turnedOff: await Promise.all(
+        everyone.filter((m) => !m.active).map(async (m) => ({ ...this.row(me, m, zones), needsApproval: await this.needsSecond(m), waiting: !!(await this.approvals.waitingFor('access', m.userId)) })),
+      ),
       invites: invites
         .filter((i) => me.role === 'super_admin' || i.role === 'ops')
         .map((i) => ({
@@ -217,16 +220,27 @@ export class StaffTeamService implements OnModuleInit {
     });
   }
 
-  async turnOn(me: StaffMember, userId: string) {
+  /** A role that needs a second person to give needs one to give back too. */
+  async turnOn(me: StaffMember, userId: string, why?: string) {
     const m = await this.staff.person(userId);
     if (!m || m.active) throw new NotFoundException('Nobody to turn on again');
     if (me.role !== 'super_admin') throw new ForbiddenException('Only a Super admin can turn access back on');
+    if (await this.needsSecond(m)) {
+      await this.askToReturn(me, m, why);
+      return { state: 'approval' as const };
+    }
+    await this.switchOn(userId);
+    await this.staff.log(me, { did: `Turned ${personName(m.user)}'s access back on`, itemType: 'staff', itemId: userId, item: personName(m.user) });
+    return { state: 'on' as const };
+  }
+
+  private async switchOn(userId: string) {
+    const m = await this.staff.person(userId);
+    if (!m || m.active) throw new ConflictException('Their access is already on');
     await this.ds.transaction(async (em) => {
-      await em.update(StaffMember, userId, { active: true });
+      await em.update(StaffMember, userId, { active: true, ...(highRole(m) ? { needsTwoStep: true } : {}) });
       await em.update(Users, userId, { banned: false, banReason: null as never });
     });
-    await this.staff.log(me, { did: `Turned ${personName(m.user)}'s access back on`, itemType: 'staff', itemId: userId, item: personName(m.user) });
-    return this.member(me, userId);
   }
 
   // ─── Zones ───────────────────────────────────────────────
@@ -371,6 +385,34 @@ export class StaffTeamService implements OnModuleInit {
         back: { title: `Keep ${name} as a Super admin?`, text: 'Nothing changes. Whoever asked sees your reason.' },
         meanwhile: `${name} stays a Super admin until another Super admin approves.`,
         done: role ? `${name} is now ${role}.` : `${name}'s access is off.`,
+        href: '/settings/staff',
+      },
+    });
+  }
+
+  /** Someone whose access was turned off gets the same role again. */
+  private async askToReturn(me: StaffMember, m: StaffMember, reason?: string) {
+    const why = reason?.trim();
+    if (!why) throw new BadRequestException('Say why they need access again');
+    const name = personName(m.user) ?? 'Staff';
+    const role = roleName(m);
+    await this.approvals.raise(me, {
+      kind: 'access',
+      title: `Turn ${name}'s ${role} access back on`,
+      reason: why,
+      itemType: 'staff',
+      itemId: m.userId,
+      item: name,
+      data: { userId: m.userId, on: true },
+      detail: {
+        groups: [
+          { title: 'Access', rows: [['Role', role], ['Cities', 'All cities'], ['Now', 'Their access is off']] },
+          { title: 'Checks', rows: [['Two-step login', 'Needed before they can do anything']] },
+        ],
+        approve: { title: `Turn ${name}'s access back on?`, text: `${name} can sign in as ${role} straight away.`, action: 'Turn on again' },
+        back: { title: `Keep ${name}'s access off?`, text: 'Nothing changes. Whoever asked sees your reason.' },
+        meanwhile: `${name} can't sign in until another Super admin approves.`,
+        done: `${name} can sign in as ${role} again.`,
         href: '/settings/staff',
       },
     });

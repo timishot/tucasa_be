@@ -21,4 +21,10 @@ export class Jwks {
 
   @Column({ type: 'timestamp', nullable: true })
   expiresAt: Date | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  alg: string | null;
+
+  @Column({ type: 'varchar', nullable: true })
+  crv: string | null;
 }
