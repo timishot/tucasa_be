@@ -1,7 +1,8 @@
+// better-auth stops checking which website a request came from while testing, so that is turned back on.
 jest.mock('better-auth', () => {
   const real = jest.requireActual('better-auth');
   const { memoryAdapter } = jest.requireActual('better-auth/adapters/memory');
-  return { ...real, betterAuth: (options: any) => real.betterAuth({ ...options, database: memoryAdapter(db), logger: { disabled: true } }) };
+  return { ...real, betterAuth: (options: any) => real.betterAuth({ ...options, advanced: { ...options.advanced, disableOriginCheck: false }, database: memoryAdapter(db), logger: { disabled: true } }) };
 });
 jest.mock('pg', () => ({ Pool: jest.fn(() => ({ query: (...a: unknown[]) => mockQuery(...a) })) }));
 const mockQuery = jest.fn();
@@ -301,6 +302,14 @@ describe('wrong passwords typed by someone else', () => {
   });
 });
 
+it('lists the devices of someone who logged in long ago', async () => {
+  const { ada } = await member();
+  db.session[0].createdAt = new Date(Date.now() - 5 * 86_400_000);
+  const res = await ada.send('/api/auth/list-sessions');
+  expect(res.status).toBe(200);
+  expect(await res.json()).toHaveLength(1);
+});
+
 describe('two-step login', () => {
   async function withTwoStep() {
     const all = await member();
@@ -320,6 +329,16 @@ describe('two-step login', () => {
     expect((await phone.post('/two-factor/verify-otp', { code: 'wrong' })).status).toBe(401);
     expect((await phone.post('/two-factor/verify-otp', { code: codes.at(-1) })).status).toBe(200);
     expect(await (await phone.send('/api/auth/get-session')).json()).not.toBeNull();
+  });
+
+  it('can be turned on after an earlier try was left unfinished', async () => {
+    const { ada, codes } = await member();
+    await ada.post('/two-factor/enable', { password: 'adas-password' });
+    expect((await ada.post('/two-factor/enable', { password: 'adas-password' })).status).toBe(200);
+    await ada.post('/two-factor/send-otp', {});
+    await mailSent();
+    expect((await ada.post('/two-factor/verify-otp', { code: codes.at(-1) })).status).toBe(200);
+    expect(db.user[0].twoFactorEnabled).toBe(true);
   });
 
   it('can be set up by someone who only used Google, once they set a password from the emailed link', async () => {
@@ -442,6 +461,16 @@ describe('logging in with Google', () => {
     expect(await loggedIn(other)).toBe(false);
   });
 
+  it("joins an account whose email was never proven, and drops that account's password", async () => {
+    const { browser, google, loggedIn } = await withGoogle('tenant', false);
+    db.user[0].emailVerified = false;
+    const phone = browser();
+    expect((await google(phone)).headers.get('location')).toBe(`${API}/home`);
+    expect(await loggedIn(phone)).toBe(true);
+    expect(db.user).toHaveLength(1);
+    expect(db.account.map((a) => a.providerId)).toEqual(['google']);
+  });
+
   it('asks staff too when a page sends what Google gave it', async () => {
     const { browser, loggedIn } = await withGoogle('admin');
     const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -451,7 +480,7 @@ describe('logging in with Google', () => {
     const token = `${body}.${createSign('RSA-SHA256').update(body).sign(privateKey).toString('base64url')}`;
     global.fetch = jest.fn(async () => new Response(JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' }] }), { headers: { 'content-type': 'application/json' } })) as never;
     const phone = browser();
-    expect(await (await phone.post('/sign-in/social', { provider: 'google', idToken: { token } })).json()).toEqual({ twoFactorRedirect: true });
+    expect(await (await phone.post('/sign-in/social', { provider: 'google', idToken: { token } })).json()).toEqual({ twoFactorRedirect: true, twoFactorMethods: ['otp'] });
     expect(await loggedIn(phone)).toBe(false);
   });
 
