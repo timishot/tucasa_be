@@ -9,13 +9,18 @@ services:
     restart: unless-stopped
     environment:
       TZ: Africa/Lagos
+      # The administrator. Only this container gets its password.
       POSTGRES_USER: ${POSTGRESQL_USERNAME}
       POSTGRES_PASSWORD: ${POSTGRESQL_PASSWORD}
       POSTGRES_DB: ${POSTGRESQL_DATABASE}
+      # The server's own account, which is not an administrator: scripts/db/limited-account.sh
+      APP_DB_USER: tucasa_app
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Add APP_DB_PASSWORD to .env.prod, as docs/production-copy.md says}
     ports:
       - "127.0.0.1:5434:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./scripts/db/limited-account.sh:/docker-entrypoint-initdb.d/limited-account.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
@@ -54,6 +59,9 @@ services:
       NODE_ENV: production
       POSTGRESQL_HOST: prod-postgres
       POSTGRESQL_PORT: 5432
+      # In place of the administrator's, which env_file would pass on.
+      POSTGRESQL_USERNAME: tucasa_app
+      POSTGRESQL_PASSWORD: ${APP_DB_PASSWORD}
       APP_ORIGINS: https://${ROOT_DOMAIN},https://admin.${ROOT_DOMAIN},https://agent.${ROOT_DOMAIN}
       COOKIE_DOMAIN: .${ROOT_DOMAIN}
       BETTER_AUTH_URL: https://api.${ROOT_DOMAIN}

@@ -35,6 +35,17 @@ both are on the branch you want first. New migrations run when the server starts
 
     docker compose -f compose.prod.yaml --env-file .env.prod up -d --build
 
+## The server's database account
+
+The server logs in as `tucasa_app`. It owns TuCasa's tables but isn't an administrator, and never gets the
+administrator's password (`POSTGRESQL_PASSWORD`). A new database gets the account by itself. For one made before
+1 January 2027, or to change the account's password, back up, put a new `APP_DB_PASSWORD` in `.env.prod`
+(`openssl rand -hex 24` makes one), then:
+
+    docker compose -f compose.prod.yaml --env-file .env.prod up -d prod-postgres --wait
+    docker compose -f compose.prod.yaml --env-file .env.prod exec prod-postgres sh /docker-entrypoint-initdb.d/limited-account.sh
+    docker compose -f compose.prod.yaml --env-file .env.prod up -d --build
+
 ## The first super admin
 
 Asks for a name, email and password. It refuses once there is a super admin, who invites everyone else.
