@@ -17,7 +17,9 @@ import { CautionService } from '@/modules/refunds/caution.service';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { covers } from '@/modules/staff/staff-powers';
 import { StaffService } from '@/modules/staff/staff.service';
-import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { ViewingHostsService } from '@/modules/viewings/viewing-hosts.service';
+import { ViewingMoneyService } from '@/modules/viewings/viewing-money.service';
+import { ViewingFlagsService } from '@/modules/viewings/viewing-flags.service';
 import { MoneyGateService } from './money-gate.service';
 import { assertNoneBack, first, paidBooking, type PaidBooking } from './paid-booking';
 import type { DecideRefundDto, OpenRefundCaseDto } from './staff-money.dto';
@@ -53,7 +55,9 @@ export class RefundCasesService {
     private readonly staff: StaffService,
     private readonly refunds: RefundsService,
     private readonly caution: CautionService,
-    private readonly viewings: ViewingsService,
+    private readonly flagged: ViewingFlagsService,
+    private readonly hosts: ViewingHostsService,
+    private readonly viewingMoney: ViewingMoneyService,
     private readonly notifications: NotificationsService,
     private readonly photos: PrivatePhotosService,
     private readonly files: MinioService,
@@ -81,7 +85,7 @@ export class RefundCasesService {
     );
     const c = await this.find(id);
     await this.staff.log(me, { did: `Opened refund case ${c.reference} and sent it to Finance`, itemType: 'refund_case', itemId: id, item: c.reference, why: KIND_WORDS[dto.kind], zoneId: paid.zoneId });
-    void this.viewings.tellOwners(paid.booking.propertyId, `${paid.tenant} asked for a refund`, [
+    void this.hosts.tellOwners(paid.booking.propertyId, `${paid.tenant} asked for a refund`, [
       `${paid.tenant} told us something went wrong with ${theHome(paid.booking.property)}: ${KIND_WORDS[dto.kind].toLowerCase()}. We're looking into it.`,
       "Your payout for this booking waits until we've decided. If you'd like to tell us your side, reply to this email.",
     ]);
@@ -260,10 +264,10 @@ export class RefundCasesService {
         ? await this.caution.partBack({ paymentId: c.paymentId, kobo, from: c.takenFrom!, by, approvedBy, reason })
         : await this.refunds.refundPayment(c.paymentId, by, { method: 'paystack', reason }, { approvedBy });
     await this.repo().update(c.id, { status: 'sent', refundId: refund.id });
-    if (c.outcome === 'full') await this.viewings.cancelForBooking(c.bookingId, 'landlord').catch(() => undefined);
+    if (c.outcome === 'full') await this.viewingMoney.cancelForBooking(c.bookingId, 'landlord').catch(() => undefined);
     if (c.takeDown) {
       const admin = await this.ds.getRepository(Users).findOneByOrFail({ id: approvedBy });
-      await this.viewings.takeDown(admin, paid.booking.propertyId, `${c.reference}: ${c.message}`);
+      await this.flagged.takeDown(admin, paid.booking.propertyId, `${c.reference}: ${c.message}`);
     }
     void this.tellBoth(
       paid,
@@ -287,7 +291,7 @@ export class RefundCasesService {
 
   private async tellBoth(paid: PaidBooking, toTenant: string, subject: string, toLandlord: string[]) {
     await this.notifications.tell(paid.booking.userId, { key: `refund-case:${paid.booking.id}:${Date.now()}`, text: toTenant, link: { label: 'See your booking', href: `/tenant/booking/confirmation/${paid.booking.id}` } });
-    await this.viewings.tellOwners(paid.booking.propertyId, subject, toLandlord);
+    await this.hosts.tellOwners(paid.booking.propertyId, subject, toLandlord);
   }
 }
 

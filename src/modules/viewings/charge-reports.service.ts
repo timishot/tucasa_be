@@ -15,7 +15,9 @@ import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { FLAG_DAYS, REPORT_WORKING_DAYS } from './viewing-rules';
 import { homeLabel } from './viewing-words';
-import { ViewingsService } from './viewings.service';
+import { ViewingFlagsService } from './viewing-flags.service';
+import { ViewingHostsService } from './viewing-hosts.service';
+import { ViewingTimesService } from './viewing-times.service';
 
 const MAX_ADDITIONS = 10;
 const LATEST = 10;
@@ -35,7 +37,9 @@ export class ChargeReportsService {
   constructor(
     @InjectRepository(ChargeReport) private readonly reports: Repository<ChargeReport>,
     private readonly ds: DataSource,
-    private readonly viewings: ViewingsService,
+    private readonly times: ViewingTimesService,
+    private readonly hosts: ViewingHostsService,
+    private readonly flagged: ViewingFlagsService,
     private readonly agents: AgentsService,
     private readonly paystack: PaystackService,
     private readonly news: TenantNewsService,
@@ -50,7 +54,7 @@ export class ChargeReportsService {
     const again = new BadRequestException("You've already reported this inspection. Add more details to that report instead.");
     if (await this.reports.existsBy({ viewingId })) throw again;
     // The flag first: staff find reports through it.
-    await this.viewings.raiseFlag(v.propertyId, FlagReason.EXTRA_CHARGE, v.id);
+    await this.flagged.raiseFlag(v.propertyId, FlagReason.EXTRA_CHARGE, v.id);
     try {
       const r = await this.reports.save({
         viewingId,
@@ -112,7 +116,7 @@ export class ChargeReportsService {
     const viewings = this.ds.getRepository(Viewing);
 
     const [settings, agent, paid, held, reports, latest, rented, booked] = await Promise.all([
-      this.viewings.settings(propertyId),
+      this.times.settings(propertyId),
       this.agents.agentLookingAfter(propertyId),
       viewings.find({ where: { propertyId, paidAt: MoreThanOrEqual(since) }, select: { id: true, feeKobo: true } }),
       viewings.find({ where: { propertyId, hostPayout: HostPayout.HELD }, select: { id: true, hostShareKobo: true, feeKobo: true } }),
@@ -236,7 +240,7 @@ export class ChargeReportsService {
 
   private async warnOwners(propertyId: string, feeBack: boolean) {
     try {
-      await this.viewings.tellOwners(propertyId, 'A warning about money at inspections', [
+      await this.hosts.tellOwners(propertyId, 'A warning about money at inspections', [
         "We looked into a report that a tenant was asked for money at an inspection of your home, and we've confirmed it.",
         "Tenants only ever pay for inspections on TuCasa. Nobody at the home, including a caretaker or gateman, can ask them for money. If it happens again, we may take the home down.",
         ...(feeBack ? ['That inspection fee went back to the tenant, so it is not in your payouts.'] : []),

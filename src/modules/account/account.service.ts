@@ -6,7 +6,7 @@ import { BookingsService } from '@/modules/booking/booking.service';
 import { MarketplaceService } from '@/modules/marketplace/marketplace.service';
 import { DocumentsService } from '@/modules/minio/documents.service';
 import { MinioService } from '@/modules/minio/minio.service';
-import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { ViewingMoneyService } from '@/modules/viewings/viewing-money.service';
 import { Users } from '@database/entities';
 import type { IdentityCheck } from '@entities/auth/identity-check.entity';
 import { Booking, BookingStatus } from '@entities/booking/booking.entity';
@@ -27,7 +27,7 @@ export class AccountService {
   constructor(
     private readonly ds: DataSource,
     private readonly bookings: BookingsService,
-    private readonly viewings: ViewingsService,
+    private readonly viewings: ViewingMoneyService,
     private readonly market: MarketplaceService,
     private readonly files: MinioService,
     private readonly documents: DocumentsService,

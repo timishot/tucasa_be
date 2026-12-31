@@ -32,6 +32,10 @@ import {
 } from '@/common/dto/viewing.dto';
 import { ChargeReportsService } from './charge-reports.service';
 import { MissedVisitsService } from './missed-visits.service';
+import { ViewingMoneyService } from './viewing-money.service';
+import { ViewingFlagsService } from './viewing-flags.service';
+import { ViewingTimesService } from './viewing-times.service';
+import { ViewingSettingsService } from './viewing-settings.service';
 import { ViewingsService } from './viewings.service';
 import { StaffCan, Sees } from '@/modules/staff/staff-can';
 
@@ -44,6 +48,10 @@ export class ViewingsController {
     private readonly viewings: ViewingsService,
     private readonly reports: ChargeReportsService,
     private readonly missedByHost: MissedVisitsService,
+    private readonly homeSettings: ViewingSettingsService,
+    private readonly homeTimes: ViewingTimesService,
+    private readonly flagged: ViewingFlagsService,
+    private readonly money: ViewingMoneyService,
   ) {}
 
   // Fee and times for a home
@@ -52,7 +60,7 @@ export class ViewingsController {
   @Sees('properties', { item: 'home', param: 'propertyId' })
   @ApiOperation({ summary: "A home's viewing fee and times" })
   settings(@Param('propertyId', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
-    return this.viewings.settingsView(user, id);
+    return this.homeSettings.settingsView(user, id);
   }
 
   @Put('settings/:propertyId/fee')
@@ -60,35 +68,35 @@ export class ViewingsController {
   @StaffCan('home_checks', { item: 'home', param: 'propertyId', did: ({ name }) => `Changed the inspection fee of ${name}`, oncePerHour: true })
   @ApiOperation({ summary: 'Landlord picks the viewing fee (once every 7 days)' })
   setFee(@Param('propertyId', ParseUUIDPipe) id: string, @Body() dto: UpdateViewingFeeDto, @CurrentUser() user: Users) {
-    return this.viewings.setFee(user, id, dto);
+    return this.homeSettings.setFee(user, id, dto);
   }
 
   @Put('settings/:propertyId/schedule')
   @Roles(HOSTS)
   @ApiOperation({ summary: 'Whoever shows the home sets the viewing times' })
   setSchedule(@Param('propertyId', ParseUUIDPipe) id: string, @Body() dto: UpdateViewingScheduleDto, @CurrentUser() user: Users) {
-    return this.viewings.setSchedule(user, id, dto);
+    return this.homeSettings.setSchedule(user, id, dto);
   }
 
   @Post('settings/:propertyId/block')
   @Roles(HOSTS)
   @ApiOperation({ summary: 'Block days at a home and move the inspections booked on them' })
   block(@Param('propertyId', ParseUUIDPipe) id: string, @Body() dto: BlockDaysDto, @CurrentUser() user: Users) {
-    return this.viewings.blockDays(user, id, dto);
+    return this.homeSettings.blockDays(user, id, dto);
   }
 
   @Post('settings/:propertyId/unblock')
   @Roles(HOSTS)
   @ApiOperation({ summary: 'Open blocked days again' })
   unblock(@Param('propertyId', ParseUUIDPipe) id: string, @Body() dto: BlockDaysDto, @CurrentUser() user: Users) {
-    return this.viewings.unblockDays(user, id, dto);
+    return this.homeSettings.unblockDays(user, id, dto);
   }
 
   @Post('settings/:propertyId/flag/answer')
   @Roles(HOSTS)
   @ApiOperation({ summary: 'Tell TuCasa what happened at a flagged home, or ask us to look again' })
   answerFlag(@Param('propertyId', ParseUUIDPipe) id: string, @Body() dto: FlagAnswerDto, @CurrentUser() user: Users) {
-    return this.viewings.answerFlag(user, id, dto.text);
+    return this.homeSettings.answerFlag(user, id, dto.text);
   }
 
   // Tenant
@@ -96,7 +104,7 @@ export class ViewingsController {
   @Roles([ROLE.TENANT])
   @ApiOperation({ summary: 'Times an approved tenant can book' })
   times(@Param('bookingId', ParseUUIDPipe) id: string, @CurrentUser() user: Users) {
-    return this.viewings.openTimes(user, id);
+    return this.homeTimes.openTimes(user, id);
   }
 
   @Post()
@@ -117,7 +125,7 @@ export class ViewingsController {
   @Roles([ROLE.TENANT])
   @ApiOperation({ summary: 'Viewing fees that can still come off a service fee' })
   credit(@CurrentUser() user: Users) {
-    return this.viewings.creditSummary(user.id);
+    return this.money.creditSummary(user.id);
   }
 
   @Get('mine')
@@ -281,7 +289,7 @@ export class ViewingsController {
   @Get('admin/flags')
   @Roles([ROLE.ADMIN])
   flags(@Query() q: AdminFlagQueryDto) {
-    return this.viewings.adminFlags(q.status);
+    return this.flagged.adminFlags(q.status);
   }
 
   @Get('admin/flags/:id')
@@ -359,7 +367,7 @@ export class ViewingsController {
   @Roles([ROLE.ADMIN])
   @ApiOperation({ summary: 'Take a flagged home down, put it back, or keep it down and refund' })
   decide(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AdminFlagDecisionDto, @CurrentUser() user: Users) {
-    return this.viewings.adminDecide(user, id, dto);
+    return this.flagged.adminDecide(user, id, dto);
   }
 
   @Post('admin/sweep')

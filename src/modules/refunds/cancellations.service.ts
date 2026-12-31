@@ -25,7 +25,7 @@ import { nairaFromKobo, personName } from '@/common/utils/format';
 import { MailService } from '@/modules/mail/mail.service';
 import { PaymentsService, ReversedAgentShare } from '@/modules/payments/payments.service';
 import { PayoutsService } from '@/modules/payouts/payouts.service';
-import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { ViewingMoneyService } from '@/modules/viewings/viewing-money.service';
 import { refundWaiting } from '@/modules/payouts/payout-holds';
 import { RefundsService } from './refunds.service';
 import { CautionService } from './caution.service';
@@ -56,7 +56,7 @@ export class CancellationsService {
     private readonly caution: CautionService,
     private readonly payments: PaymentsService,
     private readonly payouts: PayoutsService,
-    private readonly viewings: ViewingsService,
+    private readonly viewings: ViewingMoneyService,
     private readonly mail: MailService,
     private readonly config: ConfigService,
   ) {}

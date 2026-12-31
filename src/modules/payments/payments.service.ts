@@ -43,7 +43,7 @@ import { AgentsService } from '@/modules/agents/agents.service';
 import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
 import { takenDownHomes } from '@/modules/viewings/taken-down';
-import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { ViewingMoneyService } from '@/modules/viewings/viewing-money.service';
 import { personName } from '@/common/utils/format';
 import { bankProblem } from '@/modules/payouts/bank-problem';
 import { inspectionEarnings, newestMoneyFirst } from '@/modules/payouts/inspection-earnings';
@@ -109,7 +109,7 @@ export class PaymentsService {
     private readonly dataSource: DataSource,
     private readonly config: ConfigService,
     private readonly pricing: PricingService,
-    private readonly viewings: ViewingsService,
+    private readonly viewings: ViewingMoneyService,
     private readonly identity: IdentityCheckService,
     private readonly news: TenantNewsService,
     private readonly renewalNotices: RenewalNoticesService,
@@ -274,7 +274,7 @@ export class PaymentsService {
     breakdown: Breakdown,
     agentCut: Awaited<ReturnType<AgentsService['agentCutForBooking']>>,
     renewalId: string | null,
-    credit: Awaited<ReturnType<ViewingsService['creditFor']>> = { creditKobo: 0, viewingIds: [] },
+    credit: Awaited<ReturnType<ViewingMoneyService['creditFor']>> = { creditKobo: 0, viewingIds: [] },
   ): Promise<{ authorizationUrl: string; reference: string }> {
     const totalKobo = breakdown.total;
     const agentKobo = agentCut

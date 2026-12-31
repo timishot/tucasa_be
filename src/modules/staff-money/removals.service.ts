@@ -11,7 +11,8 @@ import { BookingsService } from '@/modules/booking/booking.service';
 import { addressKey } from '@/modules/properties/blocked-address';
 import { homeName } from '@/modules/notifications/notification-words';
 import { StaffService } from '@/modules/staff/staff.service';
-import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { ViewingHostsService } from '@/modules/viewings/viewing-hosts.service';
+import { ViewingFlagsService } from '@/modules/viewings/viewing-flags.service';
 
 /** Taking a home off TuCasa for good. */
 @Injectable()
@@ -20,7 +21,8 @@ export class RemovalsService {
     private readonly ds: DataSource,
     private readonly approvals: ApprovalsService,
     private readonly staff: StaffService,
-    private readonly viewings: ViewingsService,
+    private readonly flagged: ViewingFlagsService,
+    private readonly hosts: ViewingHostsService,
     private readonly bookings: BookingsService,
   ) {
     approvals.handle('removal', { approve: (a, by) => this.remove(a.itemId!, a.reason ?? '', by) });
@@ -79,8 +81,8 @@ export class RemovalsService {
   private async remove(propertyId: string, why: string, by: StaffMember) {
     const home = await this.home(propertyId);
     // Told first: once it's gone we can no longer look up who answers for it.
-    await this.viewings.tellOwners(propertyId, `${homeName(home)} has been removed from TuCasa`, [`We took it off for good: ${why}`, 'This is a warning. If something like this happens again, we may close your account. Your other homes stay up.']);
-    await this.viewings.closeForGood(await this.ds.getRepository(Users).findOneByOrFail({ id: by.userId }), propertyId, why);
+    await this.hosts.tellOwners(propertyId, `${homeName(home)} has been removed from TuCasa`, [`We took it off for good: ${why}`, 'This is a warning. If something like this happens again, we may close your account. Your other homes stay up.']);
+    await this.flagged.closeForGood(await this.ds.getRepository(Users).findOneByOrFail({ id: by.userId }), propertyId, why);
     const open = await this.ds.getRepository(Booking).find({ where: { propertyId, status: In([BookingStatus.PENDING, BookingStatus.CONFIRMED]) }, select: { id: true } });
     for (const b of open) await this.bookings.updateStatus(b.id, { status: BookingStatus.CANCELLED, cancellationReason: 'This home is no longer on TuCasa.' }, by.userId);
     await this.ds.transaction(async (em) => {
