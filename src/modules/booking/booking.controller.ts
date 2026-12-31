@@ -424,6 +424,7 @@ import { PropertiesService } from '@/modules/properties/properties.service';
 import { LandlordsService } from '@/modules/landords/landlords.service';
 import { BookingsService } from '@/modules/booking/booking.service';
 import { RequestDocumentsService } from '@/modules/booking/request-documents.service';
+import { AgentNoticesService } from '@/modules/agents/agent-notices.service';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { BookingStatus } from '@entities/booking/booking.entity';
 import { documentFor, RENTED_TO_ANOTHER, seesDocuments } from './booking-rules';
@@ -443,6 +444,7 @@ export class BookingsController {
     private readonly viewingsService: ViewingsService,
     private readonly identity: IdentityCheckService,
     private readonly documents: RequestDocumentsService,
+    private readonly agentNotices: AgentNoticesService,
   ) {}
 
   @Post()
@@ -466,7 +468,7 @@ export class BookingsController {
     const documents = await Promise.all((dto.documents ?? []).map((d) => this.documents.received(user.id, d)));
     const booking = await this.bookingsService.create(user.id, { ...dto, documents });
     if (await this.agentsService.agentLookingAfter(booking.propertyId)) {
-      void this.agentsService.notifyNewBooking(booking.id);
+      void this.agentNotices.notifyNewBooking(booking.id);
       return this.mapToResponseDto(booking, user);
     }
     return this.mapToResponseDto(await this.bookingsService.acceptByItself(booking), user);
@@ -766,7 +768,7 @@ export class BookingsController {
       await this.viewingsService.cancelForBooking(id, 'landlord');
     }
     if (user.role === Role.AGENT) {
-      void this.agentsService.notifyAgentAnswered(id, user, dto.status);
+      void this.agentNotices.notifyAgentAnswered(id, user, dto.status);
     }
     return this.mapToResponseDto(updatedBooking, user);
   }
@@ -822,7 +824,7 @@ export class BookingsController {
     }
     const updated = await this.bookingsService.undoApproval(booking, user.id, dto.reason, dto.note);
     await this.viewingsService.cancelForBooking(booking.id, 'landlord');
-    void this.agentsService.notifyApprovalUndone(booking.id, dto.reason, dto.note);
+    void this.agentNotices.notifyApprovalUndone(booking.id, dto.reason, dto.note);
     return this.mapToResponseDto(updated, user);
   }
 

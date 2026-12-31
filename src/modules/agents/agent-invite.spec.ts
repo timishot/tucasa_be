@@ -1,3 +1,4 @@
+import { AgentJoiningService } from './agent-joining.service';
 import { AgentsService } from './agents.service';
 
 // A landlord invites by email. The answer must not say who, or whether anyone, is behind it.
@@ -10,12 +11,13 @@ function make({ working = false, invited = false } = {}) {
     findOne: async () => ({ ...saved[0], agent: null, landlord: null }),
   };
   const users = { createQueryBuilder: jest.fn(), findOne: jest.fn() };
-  const svc = Object.assign(Object.create(AgentsService.prototype), {
+  const svc = Object.assign(Object.create(AgentJoiningService.prototype), {
+    agents: Object.assign(Object.create(AgentsService.prototype), { assignmentRepo: assignments }),
     assignmentRepo: assignments, userRepo: users,
     landlordRepo: { findOne: async () => ({ id: 'l-1', user: { email: 'Me@example.test' } }) },
     dataSource: { getRepository: () => ({}), query: async () => [{ count: 1 }], manager: {} },
     mail: { sendAgentInviteEmail: jest.fn(async () => undefined) },
-  }) as AgentsService;
+  }) as AgentJoiningService;
   return { invite: (email: string) => svc.inviteAgent('u-1', { email, commissionPct: 10 } as never), users, saved };
 }
 

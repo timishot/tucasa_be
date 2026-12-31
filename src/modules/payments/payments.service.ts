@@ -38,6 +38,7 @@ import { Users } from '@database/entities';
 import { accountWaitsUntil } from '@/modules/payouts/payout-holds';
 import { PaystackService } from '@/modules/providers/paystack/paystack.service';
 import { AgreementsService } from '@/modules/agreements/agreements.service';
+import { AgentNoticesService } from '@/modules/agents/agent-notices.service';
 import { AgentsService } from '@/modules/agents/agents.service';
 import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
 import { TenantNewsService } from '@/modules/notifications/tenant-news.service';
@@ -113,6 +114,7 @@ export class PaymentsService {
     private readonly news: TenantNewsService,
     private readonly renewalNotices: RenewalNoticesService,
     private readonly agreements: AgreementsService,
+    private readonly agentNotices: AgentNoticesService,
   ) {}
 
   // ═════════════════════════════════════════════════════════════
@@ -972,7 +974,7 @@ export class PaymentsService {
   }
 
   tellAgentsReversed(shares: ReversedAgentShare[]) {
-    for (const s of shares) void this.agents.notifyCommissionReversed(s.id, s.paidOut);
+    for (const s of shares) void this.agentNotices.notifyCommissionReversed(s.id, s.paidOut);
   }
 
   // ═════════════════════════════════════════════════════════════

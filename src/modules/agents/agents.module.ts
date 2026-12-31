@@ -14,6 +14,9 @@ import {
   AgentRequestsController,
   AgentsController,
 } from './agents.controller';
+import { AgentCommissionsService } from './agent-commissions.service';
+import { AgentJoiningService } from './agent-joining.service';
+import { AgentNoticesService } from './agent-notices.service';
 import { AgentsService } from './agents.service';
 import { HomePeopleService } from './home-people.service';
 
@@ -22,10 +25,10 @@ import { HomePeopleService } from './home-people.service';
   controllers: [
     AgentsController,
     AgentAssignmentsController,
-      AgentCommissionsController,
+    AgentCommissionsController,
     AgentRequestsController,
   ],
-  providers: [AgentsService, HomePeopleService],
-  exports: [AgentsService, HomePeopleService],
+  providers: [AgentCommissionsService, AgentJoiningService, AgentNoticesService, AgentsService, HomePeopleService],
+  exports: [AgentJoiningService, AgentNoticesService, AgentsService, HomePeopleService],
 })
 export class AgentsModule {}
