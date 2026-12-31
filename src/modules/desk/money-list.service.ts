@@ -10,6 +10,7 @@ import { NotificationsService } from '@/modules/notifications/notifications.serv
 import { StaffService } from '@/modules/staff/staff.service';
 import type { LedgerDto, PaymentsDto, PayoutsDto } from './desk.dto';
 import { FINANCE_CAN_SEND, holdSql } from '@/modules/payouts/payout-holds';
+import { nameMatches } from '@/modules/staff-money/bank-changes.service';
 import { csv, day, during, Filter, homeAs, months, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
 import { ZonesService } from './zones.service';
 
@@ -199,12 +200,18 @@ export class MoneyListService {
     return this.ds
       .query(
         `SELECT o."id", o."kind", o."type", o."amountKobo", o."dueAt", o."sentAt", o."bankName", RIGHT(o."account", 4) AS "last4", o."account" IS NOT NULL AS "hasBank", o."failureReason", ${PAYOUT_STEP} AS "step", CASE WHEN o."open" THEN COALESCE(${HOLD}, CASE WHEN o."try" = 'HELD' THEN 'inspection' END) END AS "hold",
-                o."userId", ${personAs('u')} AS "name", o."agentId", o."landlordId", o."accountName", CASE WHEN o."try" IN ('FAILED', 'REVERSED') THEN o."triedAt" END AS "failedAt",
+                o."userId", ${personAs('u')} AS "name", o."agentId", o."landlordId", o."accountName", (SELECT l."businessName" FROM "landlord" l WHERE l."id" = o."landlordId") AS "businessName", CASE WHEN o."try" IN ('FAILED', 'REVERSED') THEN o."triedAt" END AS "failedAt",
                 ask."createdAt" AS "askedAt", ask."staffName" AS "askedBy", CASE WHEN ch."at" > o."triedAt" THEN ch."at" END AS "newBankAt", b."id" AS "bookingId", b."bookingReference" AS "bookingReference", ${homeAs()} AS "home"
            ${PAYOUTS} ${ASKED} ${f.sql} ORDER BY ${newest ? `o."sentAt" DESC NULLS LAST` : `o."dueAt" ASC NULLS LAST`}, o."id" ${page}`,
         f.args,
       )
-      .then((rows: any[]) => rows.map((r) => ({ ...r, amountKobo: Number(r.amountKobo) })));
+      .then((rows: any[]) =>
+        rows.map(({ businessName, ...r }) => ({
+          ...r,
+          amountKobo: Number(r.amountKobo),
+          accountMatches: !!r.accountName && [r.name, businessName].some((n) => nameMatches(n, r.accountName)),
+        })),
+      );
   }
 
   async payouts(me: StaffMember, q: PayoutsDto) {
