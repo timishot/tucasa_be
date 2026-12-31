@@ -1,4 +1,8 @@
 // modules/viewings/viewing-words.ts: how homes and people read in inspection lists.
+import { Raw } from 'typeorm';
+import { BookingStatus } from '@entities/booking/booking.entity';
+import { Viewing, ViewingStatus } from '@entities/viewing/viewing.entity';
+import { checkinWindow } from './viewing-rules';
 import { Users } from '@database/entities';
 import { Property } from '@entities/property/property.entity';
 import { Role } from '@/common/enums/role.enum';
@@ -37,4 +41,30 @@ export function hostContact(u: Users | null | undefined, p?: Property) {
   const isAgent = u?.role === Role.AGENT;
   const c = contact(u);
   return { ...c, phone: c.phone ?? (isAgent ? null : p?.landlord?.phoneNumber || null), isAgent };
+}
+
+/** One day, in milliseconds. */
+export const DAY = 86_400_000;
+
+/** Times that are taken, or may be once someone pays. */
+export const HOLDS_A_TIME = [ViewingStatus.AWAITING_PAYMENT, ViewingStatus.REQUESTED, ViewingStatus.CONFIRMED];
+
+export const JUST_CHANGED = 'This inspection has just changed. Refresh the page and try again.';
+
+/** An inspection as the website gets it. The code only goes to its own tenant. */
+export function visitView(v: Viewing, opts: { withCode?: boolean } = {}) {
+  const { checkinCode, tenant, property, booking, ...rest } = v;
+  return {
+    ...rest,
+    checkin: checkinWindow(v.startsAt, new Date()),
+    ...(opts.withCode && { checkinCode }),
+    ...(booking && { payBy: booking.status === BookingStatus.CONFIRMED ? booking.paymentWindowExpiresAt : null }),
+    tenant: tenant ? { id: tenant.id, name: tenant.name, image: tenant.image || null } : undefined,
+    property: property ? { id: property.id, label: homeLabel(property), status: property.status } : undefined,
+  };
+}
+
+/** The database works out the age, so the server's time zone can't skew it. */
+export function olderThan(minutes: number) {
+  return Raw((column) => `${column} < now() - make_interval(mins => :minutes)`, { minutes });
 }

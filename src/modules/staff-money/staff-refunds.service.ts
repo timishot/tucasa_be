@@ -12,7 +12,9 @@ import { NotificationsService } from '@/modules/notifications/notifications.serv
 import { theHome } from '@/modules/notifications/notification-words';
 import { RefundsService } from '@/modules/refunds/refunds.service';
 import { StaffService } from '@/modules/staff/staff.service';
-import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { ViewingHostsService } from '@/modules/viewings/viewing-hosts.service';
+import { ViewingMoneyService } from '@/modules/viewings/viewing-money.service';
+import { ViewingFlagsService } from '@/modules/viewings/viewing-flags.service';
 import { MoneyGateService } from './money-gate.service';
 import { assertNoneBack, first, paidBooking, type PaidBooking } from './paid-booking';
 import type { CancelBookingDto, RefundPaymentByStaffDto } from './staff-money.dto';
@@ -29,7 +31,9 @@ export class StaffRefundsService {
     private readonly staff: StaffService,
     private readonly refunds: RefundsService,
     private readonly bookings: BookingsService,
-    private readonly viewings: ViewingsService,
+    private readonly flagged: ViewingFlagsService,
+    private readonly hosts: ViewingHostsService,
+    private readonly viewingMoney: ViewingMoneyService,
     private readonly notifications: NotificationsService,
   ) {
     gate.handle('payment', {
@@ -117,10 +121,10 @@ export class StaffRefundsService {
     const message = dto.message.trim();
     if (paid.payment) await this.refunds.refundPayment(paid.payment.id, by, { method: 'paystack', reason: `${WHY[dto.why]}: ${message}` }, { approvedBy, keepServiceFee: dto.why === 'tenant' });
     else await this.bookings.updateStatus(bookingId, { status: BookingStatus.CANCELLED, cancellationReason: message }, by);
-    await this.viewings.cancelForBooking(bookingId, dto.why === 'tenant' ? 'tenant' : 'landlord').catch(() => undefined);
+    await this.viewingMoney.cancelForBooking(bookingId, dto.why === 'tenant' ? 'tenant' : 'landlord').catch(() => undefined);
 
     const propertyId = paid.booking.propertyId;
-    if (dto.why === 'tucasa') await this.viewings.takeDown(await this.ds.getRepository(Users).findOneByOrFail({ id: approvedBy }), propertyId, message);
+    if (dto.why === 'tucasa') await this.flagged.takeDown(await this.ds.getRepository(Users).findOneByOrFail({ id: approvedBy }), propertyId, message);
     // Off TuCasa until the landlord puts it back themselves.
     else if (dto.why === 'landlord') await this.ds.getRepository(Property).update({ id: propertyId, status: PropertyStatus.PUBLISHED }, { status: PropertyStatus.INACTIVE });
 
@@ -131,7 +135,7 @@ export class StaffRefundsService {
       text: `Your booking for ${home} is cancelled. ${message}${kept}`,
       link: { label: 'See your booking', href: `/tenant/booking/confirmation/${bookingId}` },
     });
-    void this.viewings.tellOwners(propertyId, `Booking ${paid.booking.bookingReference} is cancelled`, [
+    void this.hosts.tellOwners(propertyId, `Booking ${paid.booking.bookingReference} is cancelled`, [
       `${paid.tenant}'s booking for ${home} is cancelled. ${message}`,
       ...(paid.money.sentKobo ? ['What we already paid out for it has to come back. We will be in touch about that.'] : []),
       ...(dto.why === 'landlord' ? ["The home is off TuCasa until you put it back. Open it and choose Unpause when it's ready."] : []),

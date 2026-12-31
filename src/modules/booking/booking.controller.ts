@@ -430,7 +430,7 @@ import { BookingStatus } from '@entities/booking/booking.entity';
 import { documentFor, RENTED_TO_ANOTHER, seesDocuments } from './booking-rules';
 import { UndoApprovalDto } from '@/common/dto/viewing.dto';
 import { IdentityCheckService } from '@/modules/identity-check/identity-check.service';
-import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { ViewingMoneyService } from '@/modules/viewings/viewing-money.service';
 import { StaffCan } from '@/modules/staff/staff-can';
 
 @ApiTags('Bookings')
@@ -441,7 +441,7 @@ export class BookingsController {
     private readonly propertiesService: PropertiesService,
     private readonly landlordsService: LandlordsService,
     private readonly agentsService: AgentsService,
-    private readonly viewingsService: ViewingsService,
+    private readonly viewingsService: ViewingMoneyService,
     private readonly identity: IdentityCheckService,
     private readonly documents: RequestDocumentsService,
     private readonly agentNotices: AgentNoticesService,

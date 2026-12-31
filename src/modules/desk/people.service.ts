@@ -8,7 +8,7 @@ import { MailService } from '@/modules/mail/mail.service';
 import { ReviewsService } from '@/modules/reviews/reviews.service';
 import { LANDLORD_ZONES, PERSON_ZONES } from '@/modules/staff/staff-items.service';
 import { StaffService } from '@/modules/staff/staff.service';
-import { ViewingsService } from '@/modules/viewings/viewings.service';
+import { ViewingMoneyService } from '@/modules/viewings/viewing-money.service';
 import type { LandlordsDto, UsersDto } from './desk.dto';
 import { checksAs, csv, day, Filter, homeAs, idCheckOf, MOST_IN_A_FILE, naira, PAGE, personAs } from './sql';
 import { HelpService } from './help.service';
@@ -38,7 +38,7 @@ export class PeopleService {
     private readonly ds: DataSource,
     private readonly staff: StaffService,
     private readonly zones: ZonesService,
-    private readonly viewings: ViewingsService,
+    private readonly viewings: ViewingMoneyService,
     private readonly reviews: ReviewsService,
     private readonly mail: MailService,
     private readonly help: HelpService,

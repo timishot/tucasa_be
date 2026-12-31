@@ -13,10 +13,10 @@ function make({ report = {}, viewing = {} }: { report?: any; viewing?: any } = {
   };
   const paystack: any = { refund: jest.fn(async () => ({ refundId: '1' })) };
   const news: any = { chargeReportDecided: jest.fn() };
-  const viewings: any = { tellOwners: jest.fn(async () => undefined) };
-  const svc = new ChargeReportsService({} as any, { transaction: (work: any) => work(m) } as any, viewings, {} as any, paystack, news);
+  const hosts: any = { tellOwners: jest.fn(async () => undefined) };
+  const svc = new ChargeReportsService({} as any, { transaction: (work: any) => work(m) } as any, {} as any, hosts, {} as any, {} as any, paystack, news);
   const decide = (step: 'confirm' | 'not_confirmed', answer?: string) => svc.step({ id: 'admin-1' } as any, 'r-1', { step, answer });
-  return { r, v, paystack, news, viewings, decide };
+  return { r, v, paystack, news, hosts, decide };
 }
 
 describe('Deciding on an extra-charge report', () => {
@@ -26,7 +26,7 @@ describe('Deciding on an extra-charge report', () => {
     expect(t.paystack.refund).toHaveBeenCalledTimes(1);
     expect(t.v).toMatchObject({ hostPayout: HostPayout.REFUNDED, refundedAt: expect.any(Date) });
     expect(t.r).toMatchObject({ status: ReportStatus.CONFIRMED, refundedKobo: 300_000, decidedBy: 'admin-1' });
-    expect(t.viewings.tellOwners).toHaveBeenCalledTimes(1);
+    expect(t.hosts.tellOwners).toHaveBeenCalledTimes(1);
   });
 
   it('waits until staff have heard both sides', async () => {
@@ -60,6 +60,6 @@ describe('Deciding on an extra-charge report', () => {
     await t.decide('not_confirmed', 'The caretaker and agent both say nobody was asked for money.');
     expect(t.r.status).toBe(ReportStatus.NOT_CONFIRMED);
     expect(t.paystack.refund).not.toHaveBeenCalled();
-    expect(t.viewings.tellOwners).not.toHaveBeenCalled();
+    expect(t.hosts.tellOwners).not.toHaveBeenCalled();
   });
 });

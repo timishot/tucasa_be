@@ -1,3 +1,7 @@
+import { ViewingFlagsService } from './viewing-flags.service';
+import { ViewingHostsService } from './viewing-hosts.service';
+import { ViewingMoneyService } from './viewing-money.service';
+import { ViewingTimesService } from './viewing-times.service';
 import { ViewingsService } from './viewings.service';
 import { FlagStatus, HostPayout, ViewingStatus } from '@entities/viewing/viewing.entity';
 import { PaymentStatus } from '@entities/payments';
@@ -43,14 +47,17 @@ function make(viewing: any = {}, rent: any = null) {
   const news: any = { inspectionFeeBack: jest.fn(), newInspectionRequest: jest.fn(), inspectionCancelledByHost: jest.fn() };
   const payments: any = { findOne: async () => rent, manager: { exists: async () => !!rent?.kept } };
   const missed: any = { record: jest.fn(async () => undefined), recordDecided: jest.fn(async () => undefined) };
-  const svc = new ViewingsService(
-    viewings, {} as any, {} as any, {} as any, {} as any, {} as any, payments, {} as any, paystack, {} as any, {} as any, {} as any, news, missed,
-  );
-  (svc as any).flags.find ??= async () => [];
-  jest.spyOn(svc as any, 'checkFlag').mockResolvedValue(undefined);
-  jest.spyOn(svc as any, 'notify').mockResolvedValue(undefined);
-  jest.spyOn(svc, 'hostFor').mockResolvedValue({ userId: 'u-1', isAgent: false, email: 'host@example.test', name: null });
-  return { svc, v, paystack, missed };
+  const none = {} as any;
+  const flags: any = { find: async () => [] };
+  const hosts = new ViewingHostsService(none, none, none);
+  const money = new ViewingMoneyService(viewings, flags, payments, paystack, news);
+  const flagged = new ViewingFlagsService(viewings, flags, none, payments, paystack, none, news, hosts, money);
+  const times = new ViewingTimesService(viewings, none, none, none, missed, hosts);
+  const svc = new ViewingsService(viewings, flags, none, none, none, paystack, none, none, news, missed, hosts, money, flagged, times);
+  jest.spyOn(flagged, 'checkFlag').mockResolvedValue(undefined);
+  jest.spyOn(hosts, 'notify').mockResolvedValue(undefined);
+  jest.spyOn(hosts, 'hostFor').mockResolvedValue({ userId: 'u-1', isAgent: false, email: 'host@example.test', name: null });
+  return { svc, hosts, money, flagged, v, paystack, missed };
 }
 
 describe('Paying for an inspection', () => {
@@ -97,8 +104,8 @@ describe('When an approved request is cancelled', () => {
     ['tenant', 48, 1],
     ['tenant', 2, 0],
   ] as const)('%s cancels %i hours before the visit: %i refund', async (by, hours, refunds) => {
-    const { svc, v, paystack } = make({ ...booked, startsAt: inHours(hours) });
-    await svc.cancelForBooking('b-1', by);
+    const { money, v, paystack } = make({ ...booked, startsAt: inHours(hours) });
+    await money.cancelForBooking('b-1', by);
     expect(v.status).toBe(ViewingStatus.CANCELLED);
     expect(paystack.refund).toHaveBeenCalledTimes(refunds);
     expect(!!v.refundedAt).toBe(!!refunds);
@@ -106,15 +113,15 @@ describe('When an approved request is cancelled', () => {
   });
 
   it('still cancels when Paystack is down, and leaves the refund for the sweep', async () => {
-    const { svc, v, paystack } = make(booked);
+    const { money, v, paystack } = make(booked);
     paystack.refund.mockRejectedValueOnce(new Error('busy'));
-    await svc.cancelForBooking('b-1', 'landlord');
+    await money.cancelForBooking('b-1', 'landlord');
     expect(v).toMatchObject({ status: ViewingStatus.CANCELLED, paidAt: null, refundedAt: null, paystackTransactionId: '77' });
   });
 
   it('leaves a visit that already happened alone', async () => {
-    const { svc, v, paystack } = make({ ...booked, status: ViewingStatus.DONE });
-    await svc.cancelForBooking('b-1', 'landlord');
+    const { money, v, paystack } = make({ ...booked, status: ViewingStatus.DONE });
+    await money.cancelForBooking('b-1', 'landlord');
     expect(v.status).toBe(ViewingStatus.DONE);
     expect(paystack.refund).not.toHaveBeenCalled();
   });
@@ -169,9 +176,9 @@ describe('An inspection fee already taken off a rent payment', () => {
     const host = make(spent, paid);
     await host.svc.hostCancel(tunde, 'v-1');
     const closed = make(spent, paid);
-    await closed.svc.cancelForBooking('b-1', 'landlord');
+    await closed.money.cancelForBooking('b-1', 'landlord');
     const held = make({ ...spent, status: ViewingStatus.DONE, hostPayout: HostPayout.HELD }, paid);
-    await (held.svc as any).giveHeldFeesBack({ propertyId: 'p-1', settledCount: 0, settledKobo: 0 });
+    await (held.flagged as any).giveHeldFeesBack({ propertyId: 'p-1', settledCount: 0, settledKobo: 0 });
     for (const t of [host, closed, held]) {
       expect(t.paystack.refund).not.toHaveBeenCalled();
       expect(t.v.refundedAt).toBeNull();
@@ -195,14 +202,14 @@ describe('An inspection fee already taken off a rent payment', () => {
   });
 
   it('no longer covers a rent payment once it has gone back', async () => {
-    const { svc } = make();
+    const { money } = make();
     const em = (rows: any[]) => ({ find: async () => rows, update: jest.fn() }) as any;
     const payment = { id: 'pay-1', creditKobo: 200_000 };
-    expect(await svc.spendCredit(em([]), payment)).toBe(false);
+    expect(await money.spendCredit(em([]), payment)).toBe(false);
     const ok = em([{ id: 'v-1', feeKobo: 200_000 }]);
-    expect(await svc.spendCredit(ok, payment)).toBe(true);
+    expect(await money.spendCredit(ok, payment)).toBe(true);
     expect(ok.update).toHaveBeenCalledTimes(1);
-    expect(await svc.spendCredit(em([]), { id: 'pay-2', creditKobo: 0 })).toBe(true);
+    expect(await money.spendCredit(em([]), { id: 'pay-2', creditKobo: 0 })).toBe(true);
   });
 });
 
@@ -211,8 +218,8 @@ describe('Typing the check-in code', () => {
   const now = { status: ViewingStatus.CONFIRMED, hostUserId: 'u-1', startsAt: new Date(), paidAt: new Date() };
 
   it('stops after 5 wrong ones, even all at once, and then the right one too', async () => {
-    const { svc, v } = make(now);
-    jest.spyOn(svc as any, 'openFlag').mockResolvedValue(null);
+    const { svc, money, v } = make(now);
+    jest.spyOn(money, 'openFlag').mockResolvedValue(null);
     const tries = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => svc.checkIn(tunde, 'v-1', { code: String(i).padStart(4, '0') })));
     const codes = tries.map((r: any) => r.reason.getResponse().code);
     expect(codes.filter((c) => c === 'WRONG_CODE')).toHaveLength(5);
@@ -221,8 +228,8 @@ describe('Typing the check-in code', () => {
   });
 
   it('checks them in and the host earns the fee', async () => {
-    const { svc, v } = make(now);
-    jest.spyOn(svc as any, 'openFlag').mockResolvedValue(null);
+    const { svc, money, v } = make(now);
+    jest.spyOn(money, 'openFlag').mockResolvedValue(null);
     await svc.checkIn(tunde, 'v-1', { code: '4821' });
     expect(v).toMatchObject({ status: ViewingStatus.DONE, hostPayout: HostPayout.DUE });
   });
@@ -239,10 +246,10 @@ describe('Putting a home back up', () => {
       manager: { existsBy: async () => false, find: async (_: any, { where }: any) => all.filter((f) => where.status.value.includes(f.status)) },
     };
     const properties: any = { save: async () => property, update: async (_: any, set: any) => Object.assign(property, set) };
-    const { svc } = make({ hostPayout: HostPayout.NONE });
-    Object.assign(svc as any, { flags, properties });
-    jest.spyOn(svc, 'tellOwners').mockResolvedValue(undefined);
-    return { property, all, restore: () => svc.adminDecide({ id: 's-1' } as any, 'f-0', { action: 'restore' } as any) };
+    const { flagged, hosts } = make({ hostPayout: HostPayout.NONE });
+    Object.assign(flagged as any, { flags, properties });
+    jest.spyOn(hosts, 'tellOwners').mockResolvedValue(undefined);
+    return { property, all, restore: () => flagged.adminDecide({ id: 's-1' } as any, 'f-0', { action: 'restore' } as any) };
   }
 
   it('after a review also ends an older decision to keep it down', async () => {
