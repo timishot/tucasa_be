@@ -110,5 +110,10 @@
   },
   "allowScripts": {
     "@swc/core@1.15.18": true
+  },
+  "overrides": {
+    "typeorm": {
+      "glob": "^15.0.20"
+    }
   }
 }
