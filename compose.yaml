@@ -187,10 +187,14 @@ services:
       # Read only when the database is first made. To change it later, change it in Postgres too.
       POSTGRES_PASSWORD: ${DEV_DB_PASSWORD:-postgres}
       POSTGRES_DB: tu_casa_dev
+      # The server's own account, which is not an administrator: scripts/db/limited-account.sh
+      APP_DB_USER: tucasa_app
+      APP_DB_PASSWORD: ${DEV_APP_DB_PASSWORD:?Add DEV_APP_DB_PASSWORD to .env, any long random text}
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
       - postgres_dev_data:/var/lib/postgresql/data
+      - ./scripts/db/limited-account.sh:/docker-entrypoint-initdb.d/limited-account.sh:ro
     networks:
       - tt_dev
 
@@ -205,8 +209,8 @@ services:
       NODE_ENV: development
       PORT: 3001
       NODE_OPTIONS: "--unhandled-rejections=strict"
-      POSTGRESQL_USERNAME: postgres
-      POSTGRESQL_PASSWORD: ${DEV_DB_PASSWORD:-postgres}
+      POSTGRESQL_USERNAME: tucasa_app
+      POSTGRESQL_PASSWORD: ${DEV_APP_DB_PASSWORD}
       POSTGRESQL_DATABASE: tu_casa_dev
       POSTGRESQL_HOST: postgres
       POSTGRESQL_PORT: 5432
