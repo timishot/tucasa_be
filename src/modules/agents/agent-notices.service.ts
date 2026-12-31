@@ -42,7 +42,7 @@ export class AgentNoticesService {
     if (!to) return;
     this.mail
       .sendAgentNotice(to, subject, paragraphs, link, undefined, false, kind)
-      .catch((err) => this.logger.warn(`Notice "${subject}" to ${to} failed: ${err?.message ?? err}`));
+      .catch((err) => this.logger.warn(`Notice "${subject}" failed: ${err?.message ?? err}`));
   }
 
   private async loadAssignment(id: string) {
